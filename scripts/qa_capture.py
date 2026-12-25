@@ -184,8 +184,27 @@ def main() -> int:
                 # 4. Real live audit of Policy Sentinel companion peer
                 sentinel_card = page.locator("aside").first
                 sentinel_card.get_by_role("button", name="Inspect", exact=True).first.click()
-                page.wait_for_selector("text=PASS", timeout=15000)
-                page.wait_for_timeout(500)
+                right_panel = page.locator("aside").last
+                right_panel.get_by_text("Policy Sentinel", exact=False).first.wait_for(
+                    state="visible", timeout=15000
+                )
+                right_panel.get_by_text("ms total", exact=False).first.wait_for(
+                    state="visible", timeout=20000
+                )
+                right_panel.get_by_text("manifest", exact=True).first.wait_for(
+                    state="visible", timeout=10000
+                )
+                right_panel.get_by_text("Running live conformance checks...").wait_for(
+                    state="hidden", timeout=10000
+                )
+                page.wait_for_timeout(400)
+                audit_ready_text = right_panel.inner_text()
+                checks["audit_tab_not_spinner"] = (
+                    "Running live conformance checks..." not in audit_ready_text
+                )
+                checks["audit_tab_has_policy_sentinel"] = (
+                    "Policy Sentinel" in audit_ready_text and "ms total" in audit_ready_text
+                )
                 record_shot(page, "04_desktop_audit_tab.png")
 
                 # 5. Run a 2nd pipeline, deny via Escape key to exercise cancel path, then open Traces & Diff
@@ -242,7 +261,17 @@ def main() -> int:
                 )
                 if nandaseal_btn.count() > 0:
                     nandaseal_btn.click()
-                    page.wait_for_timeout(2400)
+                    page.mouse.move(10, 10)
+                    right_panel.get_by_text("NandaSeal", exact=False).first.wait_for(
+                        state="visible", timeout=15000
+                    )
+                    right_panel.get_by_text("ms total", exact=False).first.wait_for(
+                        state="visible", timeout=20000
+                    )
+                    right_panel.get_by_text("Running live conformance checks...").wait_for(
+                        state="hidden", timeout=10000
+                    )
+                    page.wait_for_timeout(400)
                 checks["ecosystem_node_count"] = page.locator(".react-flow__node").count()
                 checks["ecosystem_nodes_fit"] = page.evaluate(
                     """() => {

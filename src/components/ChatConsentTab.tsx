@@ -304,7 +304,7 @@ export function ChatConsentTab({
             data-agent-check="send"
             disabled={isRunning || !input.trim()}
             onClick={submitMessage}
-            className="inline-flex h-[42px] shrink-0 items-center justify-center gap-1.5 rounded-md bg-[#0F5C4D] px-3.5 text-[12px] font-medium text-white transition-colors hover:bg-[#0B473C] disabled:cursor-not-allowed disabled:opacity-50"
+            className="inline-flex h-[42px] shrink-0 items-center justify-center gap-1.5 rounded-md bg-[#0F5C4D] px-3.5 text-[12px] font-medium text-white transition-colors hover:bg-[#0B473C] disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-600"
           >
             <Send className="h-3.5 w-3.5" strokeWidth={1.5} />
             Send

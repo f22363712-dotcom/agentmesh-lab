@@ -70,14 +70,14 @@ export function PeerSidebar({
             type="text"
             value={urlInput}
             onChange={(e) => setUrlInput(e.target.value)}
-            placeholder="https://site.example/manifest.json"
+            placeholder="https://site.example/"
             aria-label="Custom site manifest URL"
             className="w-full rounded-md border border-[#CBD5E1] bg-[#F8FAFC] px-2.5 py-1.5 font-mono text-[11px] text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#0F5C4D] focus:bg-white focus:outline-none"
           />
           <button
             type="submit"
             disabled={isProbingUrl || !urlInput.trim()}
-            className="flex w-full items-center justify-center gap-1.5 rounded-md border border-[#0F5C4D] bg-[#0F5C4D] px-2.5 py-1.5 text-[12px] font-medium text-white transition-colors hover:bg-[#0B473C] disabled:cursor-not-allowed disabled:opacity-50"
+            className="flex w-full items-center justify-center gap-1.5 rounded-md border border-[#0F5C4D] bg-[#0F5C4D] px-2.5 py-1.5 text-[12px] font-medium text-white transition-colors hover:bg-[#0B473C] disabled:cursor-not-allowed disabled:border-[#CBD5E1] disabled:bg-slate-200 disabled:text-slate-600"
           >
             {isProbingUrl ? (
               <>
@@ -118,7 +118,8 @@ export function PeerSidebar({
       </div>
 
       {/* Built-in verified peer list */}
-      <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
+      <div className="relative flex-1 min-h-0">
+        <div className="h-full overflow-y-auto p-2.5 pb-7 space-y-2">
         {peers.map((peer) => {
           const isCompanion = peer.category === "companion";
           const onCanvas = canvasNodeIds.has(peer.id);
@@ -224,6 +225,11 @@ export function PeerSidebar({
             </div>
           );
         })}
+        </div>
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-6 bg-gradient-to-t from-white to-transparent"
+        />
       </div>
 
       {/* Subtle CI Conformance proof footer */}

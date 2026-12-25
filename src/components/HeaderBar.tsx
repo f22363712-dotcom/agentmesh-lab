@@ -128,7 +128,7 @@ export function HeaderBar({
               data-agent-check="key"
               value={draftKey}
               onChange={(e) => setDraftKey(e.target.value)}
-              placeholder="Optional BYOK key..."
+              placeholder="Optional BYOK key…"
               title={`Optional BYOK API key (${activePreset.label}: ${activePreset.keyPrefixHint})`}
               aria-label="API Key"
               autoComplete="off"

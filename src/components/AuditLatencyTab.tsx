@@ -100,6 +100,12 @@ export function AuditLatencyTab({
                   {report.verdict}
                 </span>
               )}
+              {isAuditing && report && (
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#CBD5E1] bg-[#F8FAFC] px-2 py-0.5 text-[10px] font-medium text-[#475569]">
+                  <Loader2 className="h-2.5 w-2.5 animate-spin text-[#0F5C4D]" strokeWidth={2} />
+                  Refreshing...
+                </span>
+              )}
             </div>
             <div className="mt-0.5 truncate font-mono text-[10.5px] text-[#64748B]">
               {siteUrl || report?.target}

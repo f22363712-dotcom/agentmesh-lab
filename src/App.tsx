@@ -142,6 +142,8 @@ export function App() {
     COMPANION_POLICY_SENTINEL.manifestUrl,
   );
   const [isAuditing, setIsAuditing] = useState(false);
+  const probedStatsRef = useRef<Record<string, ProbedPeerStats>>({});
+  const auditPeerIdRef = useRef<string>(COMPANION_POLICY_SENTINEL.id);
 
   const [traces, setTraces] = useState<RunSnapshot[]>(() => loadTraces());
   const [runAId, setRunAId] = useState<string>(() => {
@@ -259,6 +261,13 @@ export function App() {
       setIsAuditing(true);
       setProbingId(peerId);
       setProbeError(null);
+      const cachedPeerStats = probedStatsRef.current[peerId];
+      if (cachedPeerStats) {
+        setAuditReport(cachedPeerStats.report);
+      } else {
+        setAuditReport((prev) => (auditPeerIdRef.current === peerId ? prev : null));
+      }
+      auditPeerIdRef.current = peerId;
       setAuditPeerId(peerId);
       setAuditSiteName(siteName);
       setAuditSiteUrlStr(manifestUrl);
@@ -284,6 +293,10 @@ export function App() {
           return report;
         }
 
+        probedStatsRef.current = {
+          ...probedStatsRef.current,
+          [peerId]: { report, totalMs },
+        };
         setProbedStats((prev) => ({
           ...prev,
           [peerId]: { report, totalMs },
@@ -859,6 +872,10 @@ export function App() {
           onAuditReport: (peerUrl, report, totalMs) => {
             const matchedPeer = VERIFIED_PEERS.find((p) => p.manifestUrl === peerUrl);
             const peerKey = matchedPeer?.id ?? targetPeer.id;
+            probedStatsRef.current = {
+              ...probedStatsRef.current,
+              [peerKey]: { report, totalMs },
+            };
             setProbedStats((prev) => ({
               ...prev,
               [peerKey]: { report, totalMs },
@@ -1338,6 +1355,7 @@ export function App() {
                 onSelectRunA={setRunAId}
                 onSelectRunB={setRunBId}
                 onRunBaseline={handleRunPipeline}
+                siteCount={nodes.length}
               />
             )}
           </div>

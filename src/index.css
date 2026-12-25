@@ -111,10 +111,6 @@ body,
   transition: opacity 0.15s ease, border-color 0.15s ease;
 }
 
-.react-flow__node:hover .react-flow__handle {
-  opacity: 1 !important;
-}
-
 .react-flow__handle:hover {
   border-color: #0F5C4D !important;
   background: #ECFDF5 !important;

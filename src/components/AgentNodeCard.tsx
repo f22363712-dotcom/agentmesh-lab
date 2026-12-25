@@ -92,14 +92,18 @@ export function AgentNodeCard({ id, data, selected }: NodeProps<MeshFlowNode>) {
 
   return (
     <div
-      className={`w-[268px] rounded-lg border bg-white shadow-xs transition-all ${borderClass} ${
+      className={`group w-[268px] rounded-lg border bg-white shadow-xs transition-all ${borderClass} ${
         isRunning ? "agentmesh-node-running" : ""
       }`}
     >
       <Handle
         type="target"
         position={isVertical ? Position.Top : Position.Left}
-        style={data.hasIncoming === false ? { opacity: 0 } : undefined}
+        className={
+          data.hasIncoming === false
+            ? "!opacity-0 group-hover:!opacity-100 !transition-opacity"
+            : undefined
+        }
       />
 
       <div className="p-3.5">
@@ -190,7 +194,11 @@ export function AgentNodeCard({ id, data, selected }: NodeProps<MeshFlowNode>) {
       <Handle
         type="source"
         position={isVertical ? Position.Bottom : Position.Right}
-        style={data.hasOutgoing === false ? { opacity: 0 } : undefined}
+        className={
+          data.hasOutgoing === false
+            ? "!opacity-0 group-hover:!opacity-100 !transition-opacity"
+            : undefined
+        }
       />
     </div>
   );

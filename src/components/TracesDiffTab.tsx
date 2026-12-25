@@ -9,6 +9,7 @@ interface TracesDiffTabProps {
   onSelectRunA: (id: string) => void;
   onSelectRunB: (id: string) => void;
   onRunBaseline: () => void;
+  siteCount?: number;
 }
 
 function formatRunDuration(ms: number): string {
@@ -46,6 +47,7 @@ export function TracesDiffTab({
   onSelectRunA,
   onSelectRunB,
   onRunBaseline,
+  siteCount,
 }: TracesDiffTabProps) {
   const effectiveA = useMemo(
     () => traces.find((t) => t.id === runAId) ?? traces[1] ?? traces[0] ?? null,
@@ -174,8 +176,15 @@ export function TracesDiffTab({
 
           {/* Per-node comparison rows */}
           <div className="space-y-1.5">
-            <div className="text-[11px] font-semibold uppercase tracking-wide text-[#475569]">
-              Pipeline Steps ({diff.nodeDiffs.length})
+            <div>
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-[#475569]">
+                Pipeline Steps ({diff.nodeDiffs.length})
+              </div>
+              <div className="mt-0.5 text-[10.5px] text-[#64748B]">
+                {typeof siteCount === "number"
+                  ? `Internal execution steps for the ${siteCount}-site flow`
+                  : "Internal execution steps for this flow"}
+              </div>
             </div>
             <div className="divide-y divide-[#E2E8F0] rounded-lg border border-[#E2E8F0] bg-white">
               {diff.nodeDiffs.map((nd) => {
