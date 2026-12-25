@@ -1,0 +1,196 @@
+{
+  "brand": "AgentMesh Lab",
+  "description": "Compose, audit, run, and diff multi-agent Open Agentic Web networks directly in the browser with human-in-the-loop consent gating.",
+  "networks": [
+    {
+      "name": "agentmesh_lab",
+      "front_man": "mesh_orchestrator",
+      "hocon": "./agentmesh_lab.network.json",
+      "description": "Visual Open Agentic Web studio: audit published manifests and networks, inspect live peer topologies, run consent-gated workflows, diff run traces, and export spec-compliant bundles.",
+      "tags": [
+        "agentified-website",
+        "developer-tool",
+        "conformance",
+        "multi-agent"
+      ],
+      "sample_queries": [
+        "Inspect AgentMesh Lab's own manifest and verify conformance.",
+        "Benchmark latency across the registered verified peer sites.",
+        "List the current canvas nodes and export a spec-compliant bundle.",
+        "Compare the latest two execution traces for latency regressions.",
+        "Dispatch a cross-site compliance review workflow to Policy Sentinel."
+      ]
+    }
+  ],
+  "llm_router": {
+    "base_url": "https://api.otari.ai/api/v1",
+    "byok_router": "https://api.otari.ai/api/v1",
+    "mock": false,
+    "publisher_funded": false
+  },
+  "allowed_peers": [
+    "https://f22363712-dotcom.github.io",
+    "https://montbaga.github.io",
+    "https://cocvn157.github.io",
+    "https://shutdown-clerk.pages.dev",
+    "https://deadline-desk-agent.pages.dev"
+  ],
+  "peer_policy": {
+    "mode": "closed",
+    "deny_origins": [],
+    "note": "Calls only the exact origins listed in allowed_peers (plus explicitly configured named links), always after visitor confirmation."
+  },
+  "agent_mcp": {
+    "protocol": "nsdeploy-agent-mcp/v1",
+    "network": "agentmesh_lab",
+    "front_man": "mesh_orchestrator",
+    "available": false,
+    "reason": "This is a static bundle; a public MCP facade requires an application host."
+  },
+  "theme": {
+    "primary": "#0ea5e9"
+  },
+  "linking": {
+    "protocol": "nsdeploy-link/v1",
+    "exports": [
+      {
+        "network": "agentmesh_lab",
+        "front_man": "mesh_orchestrator",
+        "aliases": [
+          "agentmesh_lab",
+          "mesh_orchestrator"
+        ],
+        "url": "agentmesh_lab"
+      }
+    ],
+    "imports": [
+      {
+        "name": "policy_sentinel",
+        "description": "Independent compliance and privacy policy reviewer peer."
+      }
+    ],
+    "link_updates": {
+      "mode": "browser-local"
+    }
+  },
+  "deployment": {
+    "mode": "static",
+    "self_contained_runtime": true,
+    "browser_mock": false,
+    "direct_byok": true,
+    "direct_mcp_requires_cors": true,
+    "public_mcp_facade": false
+  },
+  "actions": {
+    "version": 1,
+    "module": "./site-actions.js",
+    "bridge": "./bridge/action-bridge.html",
+    "agentTools": [
+      "inspect_site_manifest",
+      "benchmark_site_latency",
+      "list_canvas_nodes",
+      "compare_run_traces",
+      "export_network_bundle",
+      "dispatch_peer_workflow"
+    ],
+    "effects": {
+      "read": [
+        "inspect_site_manifest",
+        "benchmark_site_latency",
+        "list_canvas_nodes",
+        "compare_run_traces",
+        "export_network_bundle"
+      ],
+      "irreversible": [
+        "dispatch_peer_workflow"
+      ]
+    },
+    "definitions": [
+      {
+        "name": "inspect_site_manifest",
+        "effect": "read",
+        "description": "Fetch and audit an agent-manifest.json and its declared network file for MVP Profile 0.3 conformance, CORS headers, and latency.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "url": {
+              "type": "string",
+              "description": "Public HTTPS site or manifest URL to inspect (defaults to this site)."
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "benchmark_site_latency",
+        "effect": "read",
+        "description": "Measure manifest and network fetch latency in milliseconds across a target URL or built-in verified peers.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "urls": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "Optional list of HTTPS peer base URLs to benchmark."
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "list_canvas_nodes",
+        "effect": "read",
+        "description": "List the nodes and edges currently loaded in the AgentMesh Lab topology canvas.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "compare_run_traces",
+        "effect": "read",
+        "description": "Compare two recorded execution run snapshots to report status changes, latency deltas, and consent differences.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "runAId": { "type": "string", "description": "Baseline run snapshot ID." },
+            "runBId": { "type": "string", "description": "Comparison run snapshot ID." }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "export_network_bundle",
+        "effect": "read",
+        "description": "Compile the current canvas topology into a preview of agent-manifest.json, network JSON, and links.json with self-audit status.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "networkName": { "type": "string", "description": "Slug for the exported network (letters, digits, underscores)." }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "dispatch_peer_workflow",
+        "effect": "irreversible",
+        "irreversible": true,
+        "description": "Dispatch a consent-gated cross-site workflow payload to an approved peer network (asks the visitor for confirmation before running).",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "peerId": { "type": "string", "description": "Target peer identifier or network name." },
+            "request": { "type": "string", "description": "Plain-language task to send to the peer." },
+            "fields": {
+              "type": "object",
+              "description": "Explicitly scrubbed fields to include in the dispatch payload."
+            }
+          },
+          "required": ["peerId", "request"],
+          "additionalProperties": false
+        }
+      }
+    ]
+  }
+}

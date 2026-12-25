@@ -1,0 +1,92 @@
+{
+  "metadata": {
+    "description": "Policy Sentinel compliance and privacy reviewer network for screening cross-site agent payloads and verifying policy rules.",
+    "sample_queries": [
+      "Screen this payload object for leaked secrets or unapproved fields.",
+      "Check whether a manifest satisfies closed peer policy and explicit sly_data rules.",
+      "Summarize the compliance risk of forwarding a workflow payload."
+    ]
+  },
+  "llm_config": {
+    "model_name": "alibaba/qwen3.8-flash"
+  },
+  "max_steps": 6,
+  "tools": [
+    {
+      "name": "policy_coordinator",
+      "function": {
+        "description": "Coordinates compliance rule checks, payload field screening, and risk summaries for cross-site agent calls.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "request": {
+              "type": "string",
+              "description": "The compliance check request in plain language."
+            }
+          },
+          "required": ["request"]
+        }
+      },
+      "instructions": "You are Policy Sentinel, an independent compliance and privacy reviewer for Open Agentic Web agent networks. Always rely strictly on your read-only tools website_check_policy_rules, website_summarize_compliance_risk, and the field_screener specialist agent. Never invent findings or store secrets. Return concise, objective verdicts with concrete remediation steps.",
+      "allow": {
+        "to_downstream": {
+          "sly_data": [
+            "risk_level",
+            "policy_check_id"
+          ]
+        },
+        "from_downstream": {
+          "sly_data": [
+            "flagged_fields",
+            "risk_level"
+          ]
+        }
+      },
+      "tools": [
+        "field_screener",
+        "website_check_policy_rules",
+        "website_summarize_compliance_risk"
+      ]
+    },
+    {
+      "name": "field_screener",
+      "function": {
+        "description": "Screens candidate outbound payload objects against explicit allowed field lists and secret/PII patterns.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "request": {
+              "type": "string",
+              "description": "Description of the payload and allowed fields to screen."
+            }
+          },
+          "required": ["request"]
+        }
+      },
+      "instructions": "You inspect outbound payloads using website_screen_payload_fields. Flag any API keys, bearer tokens, email addresses, payment numbers, or undeclared field names. Report only field names and risk reasons — never echo secret values back verbatim.",
+      "allow": {
+        "to_upstream": {
+          "sly_data": [
+            "flagged_fields",
+            "risk_level"
+          ]
+        }
+      },
+      "tools": [
+        "website_screen_payload_fields"
+      ]
+    },
+    {
+      "name": "website_check_policy_rules",
+      "toolbox": "website_check_policy_rules"
+    },
+    {
+      "name": "website_screen_payload_fields",
+      "toolbox": "website_screen_payload_fields"
+    },
+    {
+      "name": "website_summarize_compliance_risk",
+      "toolbox": "website_summarize_compliance_risk"
+    }
+  ]
+}

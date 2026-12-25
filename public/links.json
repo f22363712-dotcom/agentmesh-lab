@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "networks": {
+    "agentmesh_lab": {
+      "policy_sentinel": "https://f22363712-dotcom.github.io/agentmesh-lab/peers/policy-sentinel/policy_sentinel",
+      "agent_customs": "https://montbaga.github.io/agent-customs/agent_customs",
+      "nanda_seal_verifier": "https://cocvn157.github.io/nanda-seal/nanda_seal_verifier"
+    }
+  }
+}

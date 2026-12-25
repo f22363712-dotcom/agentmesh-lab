@@ -1,0 +1,1261 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  addEdge,
+  Position,
+  useEdgesState,
+  useNodesState,
+  type Connection,
+} from "@xyflow/react";
+import { GitCompare, MessageSquare, Network, ScanSearch, Users } from "lucide-react";
+import { AuditLatencyTab } from "./components/AuditLatencyTab";
+import { ChatConsentTab } from "./components/ChatConsentTab";
+import { ConsentModal } from "./components/ConsentModal";
+import { ExportBundleModal } from "./components/ExportBundleModal";
+import { HeaderBar } from "./components/HeaderBar";
+import { MeshCanvas } from "./components/MeshCanvas";
+import { PeerSidebar } from "./components/PeerSidebar";
+import { TracesDiffTab } from "./components/TracesDiffTab";
+import { compileCanvasBundle } from "./core/bundleExporter";
+import { ConsentGate, type ConsentRequest } from "./core/consentGate";
+import { auditSiteUrl, isLoopbackHost, type AuditReport } from "./core/manifestAuditor";
+import {
+  deleteTrace as _unusedDeleteTrace,
+  loadTraces,
+  saveTrace,
+  type NodeRunStatus,
+  type RunSnapshot,
+} from "./core/traceDiff";
+import {
+  COMPANION_POLICY_SENTINEL,
+  VERIFIED_PEERS,
+  type VerifiedPeerEntry,
+} from "./data/verifiedPeers";
+import {
+  PROVIDER_PRESETS,
+  runByokTurn,
+  runShowcasePipeline,
+  type AgentToolDef,
+  type ChatMessage,
+} from "./runtime/agentRuntime";
+import {
+  BYOK_STORAGE_KEY,
+  createInitialEdges,
+  createInitialNodes,
+  extractHostname,
+  getNodePositionForIndex,
+  resolveAbsoluteManifestUrl,
+  totalAuditLatencyMs,
+  type CanvasOrientation,
+  type ChatTranscriptItem,
+  type InspectorTab,
+  type MeshFlowEdge,
+  type MeshFlowNode,
+  type MobilePane,
+  type ProbedPeerStats,
+  type StoredByokConfig,
+  type WorkbenchMode,
+} from "./types/workbench";
+
+void _unusedDeleteTrace;
+
+function formatTime(): string {
+  return new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+function loadByokConfig(): StoredByokConfig {
+  try {
+    if (typeof localStorage === "undefined") {
+      return { providerId: "otari", apiKey: "", model: PROVIDER_PRESETS[0].defaultModel };
+    }
+    const raw = localStorage.getItem(BYOK_STORAGE_KEY);
+    if (!raw) {
+      return { providerId: "otari", apiKey: "", model: PROVIDER_PRESETS[0].defaultModel };
+    }
+    const parsed = JSON.parse(raw) as Partial<StoredByokConfig>;
+    const preset =
+      PROVIDER_PRESETS.find((p) => p.id === parsed.providerId) ?? PROVIDER_PRESETS[0];
+    return {
+      providerId: preset.id,
+      apiKey: typeof parsed.apiKey === "string" ? parsed.apiKey : "",
+      model: typeof parsed.model === "string" && parsed.model.trim() ? parsed.model : preset.defaultModel,
+    };
+  } catch {
+    return { providerId: "otari", apiKey: "", model: PROVIDER_PRESETS[0].defaultModel };
+  }
+}
+
+function isCurrentOriginLoopback(): boolean {
+  if (typeof window === "undefined") return false;
+  return isLoopbackHost(window.location.hostname);
+}
+
+function detectCanvasOrientation(): CanvasOrientation {
+  if (typeof window === "undefined") return "horizontal";
+  return window.innerWidth < 768 ? "vertical" : "horizontal";
+}
+
+export function App() {
+  const initialByok = useMemo(() => loadByokConfig(), []);
+  const [mode, setMode] = useState<WorkbenchMode>(initialByok.apiKey ? "byok" : "showcase");
+  const [providerId, setProviderId] = useState<string>(initialByok.providerId);
+  const [savedApiKey, setSavedApiKey] = useState<string>(initialByok.apiKey);
+  const [activeTab, setActiveTab] = useState<InspectorTab>("chat");
+  const [mobilePane, setMobilePane] = useState<MobilePane>("canvas");
+
+  const [orientation, setOrientation] = useState<CanvasOrientation>(() => detectCanvasOrientation());
+  const [layoutVersion, setLayoutVersion] = useState(0);
+
+  const [nodes, setNodes, onNodesChange] = useNodesState<MeshFlowNode>(
+    createInitialNodes(detectCanvasOrientation()),
+  );
+  const [edges, setEdges, onEdgesChange] = useEdgesState<MeshFlowEdge>(createInitialEdges());
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+
+  const [peers, setPeers] = useState<VerifiedPeerEntry[]>([...VERIFIED_PEERS]);
+  const [probedStats, setProbedStats] = useState<Record<string, ProbedPeerStats>>({});
+  const [probingId, setProbingId] = useState<string | null>(null);
+  const [isProbingUrl, setIsProbingUrl] = useState(false);
+  const [probeError, setProbeError] = useState<string | null>(null);
+
+  const [auditReport, setAuditReport] = useState<AuditReport | null>(null);
+  const [auditSiteName, setAuditSiteName] = useState<string>("Policy Sentinel");
+  const [auditSiteUrlStr, setAuditSiteUrlStr] = useState<string>(
+    COMPANION_POLICY_SENTINEL.manifestUrl,
+  );
+  const [isAuditing, setIsAuditing] = useState(false);
+
+  const [traces, setTraces] = useState<RunSnapshot[]>(() => loadTraces());
+  const [runAId, setRunAId] = useState<string>(() => {
+    const initial = loadTraces();
+    return initial[1]?.id ?? initial[0]?.id ?? "";
+  });
+  const [runBId, setRunBId] = useState<string>(() => {
+    const initial = loadTraces();
+    return initial[0]?.id ?? "";
+  });
+
+  const [messages, setMessages] = useState<ChatTranscriptItem[]>([
+    {
+      id: "welcome-1",
+      role: "assistant",
+      mode: "showcase",
+      timestamp: formatTime(),
+      text: "AgentMesh Lab is ready. Run the pipeline to test live peer auditing and human-in-the-loop consent gating, or enter a BYOK API key above for live OpenAI-compatible tool calling.",
+    },
+  ]);
+  const byokHistoryRef = useRef<ChatMessage[]>([]);
+
+  const consentGateRef = useRef<ConsentGate | null>(null);
+  if (!consentGateRef.current) {
+    consentGateRef.current = new ConsentGate();
+  }
+  const [pendingConsent, setPendingConsent] = useState<ConsentRequest | null>(null);
+
+  const [isRunning, setIsRunning] = useState(false);
+  const [elapsedMs, setElapsedMs] = useState(0);
+  const [lastRunDurationMs, setLastRunDurationMs] = useState<number | null>(null);
+  const runAbortRef = useRef<AbortController | null>(null);
+
+  const [exportOpen, setExportOpen] = useState(false);
+
+  const activePreset = useMemo(
+    () => PROVIDER_PRESETS.find((p) => p.id === providerId) ?? PROVIDER_PRESETS[0],
+    [providerId],
+  );
+
+  // Subscribe to ConsentGate pending queue
+  useEffect(() => {
+    const gate = consentGateRef.current!;
+    return gate.subscribe((pending) => {
+      setPendingConsent(pending[0] ?? null);
+    });
+  }, []);
+
+  // Responsive canvas orientation (TB vertical on mobile < 768px, LR horizontal on desktop)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(max-width: 767px)");
+    const apply = (isNarrow: boolean) => {
+      const next: CanvasOrientation = isNarrow ? "vertical" : "horizontal";
+      setOrientation((prev) => {
+        if (prev === next) return prev;
+        const isVert = next === "vertical";
+        setNodes((curr) =>
+          curr.map((n, idx) => ({
+            ...n,
+            sourcePosition: isVert ? Position.Bottom : Position.Right,
+            targetPosition: isVert ? Position.Top : Position.Left,
+            position: getNodePositionForIndex(idx, next),
+            data: { ...n.data, orientation: next },
+          })),
+        );
+        setLayoutVersion((v) => v + 1);
+        return next;
+      });
+    };
+    const onChange = (e: MediaQueryListEvent) => apply(e.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, [setNodes]);
+
+  // Elapsed runtime ticker
+  useEffect(() => {
+    if (!isRunning) return;
+    const start = performance.now();
+    const timer = window.setInterval(() => {
+      setElapsedMs(Math.round(performance.now() - start));
+    }, 80);
+    return () => window.clearInterval(timer);
+  }, [isRunning]);
+
+  // Update node telemetry helper
+  const updateNodeStatus = useCallback(
+    (nodeId: string, status: NodeRunStatus, note?: string, latencyMs?: number | null) => {
+      setNodes((prev) =>
+        prev.map((n) => {
+          if (n.id !== nodeId) return n;
+          return {
+            ...n,
+            data: {
+              ...n.data,
+              status,
+              statusNote: note ?? n.data.statusNote,
+              ...(latencyMs !== undefined ? { latencyMs } : {}),
+            },
+          };
+        }),
+      );
+    },
+    [setNodes],
+  );
+
+  // Live audit runner
+  const runAuditForTarget = useCallback(
+    async (
+      peerId: string,
+      siteName: string,
+      manifestUrl: string,
+      options?: { switchTab?: boolean; addIfCustom?: boolean },
+    ): Promise<AuditReport | null> => {
+      setIsAuditing(true);
+      setProbingId(peerId);
+      setProbeError(null);
+      setAuditSiteName(siteName);
+      setAuditSiteUrlStr(manifestUrl);
+
+      if (options?.switchTab !== false) {
+        setActiveTab("audit");
+        setMobilePane("audit");
+      }
+
+      const absUrl = resolveAbsoluteManifestUrl(manifestUrl);
+      try {
+        const report = await auditSiteUrl(absUrl, {
+          allowLoopback: isCurrentOriginLoopback() || manifestUrl.startsWith("./"),
+          timeoutMs: 8000,
+        });
+        const totalMs = totalAuditLatencyMs(report);
+        setAuditReport(report);
+
+        if (report.failCount > 0 && report.checks[0]?.code === "S1" && report.checks[0]?.status === "FAIL") {
+          setProbeError(
+            `${report.checks[0].evidence} Use a public HTTPS manifest URL or switch to the local Policy Sentinel peer.`,
+          );
+          return report;
+        }
+
+        setProbedStats((prev) => ({
+          ...prev,
+          [peerId]: { report, totalMs },
+        }));
+
+        // Reflect pass count & latency onto canvas node if present
+        setNodes((prev) =>
+          prev.map((n) =>
+            n.id === peerId
+              ? {
+                  ...n,
+                  data: {
+                    ...n.data,
+                    latencyMs: totalMs,
+                    passCount: report.passCount,
+                    failCount: report.failCount,
+                  },
+                }
+              : n,
+          ),
+        );
+
+        if (options?.addIfCustom && report.failCount === 0) {
+          const host = extractHostname(absUrl);
+          const customId = peerId;
+          setPeers((prev) =>
+            prev.some((p) => p.id === customId)
+              ? prev
+              : [
+                  ...prev,
+                  {
+                    id: customId,
+                    name: siteName,
+                    category: "community",
+                    description: `Probed custom site at ${host}.`,
+                    baseUrl: absUrl.replace(/agent-manifest\.json$/i, ""),
+                    manifestUrl: absUrl,
+                    networkName: customId,
+                    frontMan: "front_agent",
+                    networkUrl: absUrl,
+                    agents: report.metrics.agentCount || 1,
+                    agentTools: report.metrics.toolCount || 0,
+                    hasBridge: false,
+                    peerPolicy: "peer_policy:probed",
+                    baselineManifestMs: report.metrics.manifestMs ?? 0,
+                    baselineNetworkMs: report.metrics.networkMs ?? 0,
+                    cors: report.metrics.manifestCors ?? "none",
+                  },
+                ],
+          );
+          setNodes((prev) => {
+            if (prev.some((n) => n.id === customId)) return prev;
+            const offset = prev.length;
+            return [
+              ...prev,
+              {
+                id: customId,
+                type: "agentNode",
+                sourcePosition: orientation === "vertical" ? Position.Bottom : Position.Right,
+                targetPosition: orientation === "vertical" ? Position.Top : Position.Left,
+                position: getNodePositionForIndex(offset, orientation),
+                data: {
+                  label: siteName,
+                  role: "Peer",
+                  kind: "peer",
+                  origin: host,
+                  manifestUrl: absUrl,
+                  description: `Probed peer (${host})`,
+                  status: "done",
+                  latencyMs: totalMs,
+                  passCount: report.passCount,
+                  failCount: report.failCount,
+                  removable: true,
+                  orientation,
+                  slyDataAllowed: ["manifest_verdict", "risk_flags"],
+                },
+              },
+            ];
+          });
+          setEdges((prev) =>
+            prev.some((e) => e.target === customId)
+              ? prev
+              : [
+                  ...prev,
+                  {
+                    id: `e-orch-${customId}`,
+                    source: "mesh_orchestrator",
+                    target: customId,
+                    type: "labeledMesh",
+                    label: "manifest verdict",
+                    data: { fullFields: "sly_data allowlist: manifest_verdict, risk_flags" },
+                    style: { stroke: "#64748B", strokeWidth: 1.5 },
+                  },
+                ],
+          );
+        }
+
+        return report;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setProbeError(
+          `Could not fetch manifest (${msg}). This origin may block CORS or be offline. Try Policy Sentinel instead.`,
+        );
+        return null;
+      } finally {
+        setIsAuditing(false);
+        setProbingId(null);
+      }
+    },
+    [setEdges, setNodes],
+  );
+
+  // Add peer from sidebar registry
+  const handleAddPeerToCanvas = useCallback(
+    (peer: VerifiedPeerEntry) => {
+      setNodes((prev) => {
+        if (prev.some((n) => n.id === peer.id)) return prev;
+        const idx = prev.length;
+        const stats = probedStats[peer.id];
+        return [
+          ...prev,
+          {
+            id: peer.id,
+            type: "agentNode",
+            sourcePosition: orientation === "vertical" ? Position.Bottom : Position.Right,
+            targetPosition: orientation === "vertical" ? Position.Top : Position.Left,
+            position: getNodePositionForIndex(idx, orientation),
+            data: {
+              label: peer.name,
+              role: peer.category === "companion" ? "Auditor" : "Peer",
+              kind: "peer",
+              origin: peer.category === "companion" ? "local companion" : extractHostname(peer.baseUrl),
+              manifestUrl: peer.manifestUrl,
+              description: peer.description,
+              status: "idle",
+              latencyMs: stats?.totalMs ?? null,
+              passCount: stats?.report.passCount ?? null,
+              failCount: stats?.report.failCount ?? null,
+              removable: peer.category !== "companion",
+              orientation,
+              slyDataAllowed: ["last_audit_summary", "risk_flags"],
+            },
+          },
+        ];
+      });
+      setEdges((prev) => {
+        if (prev.some((e) => e.target === peer.id)) return prev;
+        return [
+          ...prev,
+          {
+            id: `e-orch-${peer.id}`,
+            source: "mesh_orchestrator",
+            target: peer.id,
+            type: "labeledMesh",
+            label: "peer check",
+            data: { fullFields: "sly_data allowlist: selected_peer_id, risk_flags" },
+            style: { stroke: "#64748B", strokeWidth: 1.5 },
+          },
+        ];
+      });
+      setMobilePane("canvas");
+    },
+    [orientation, probedStats, setEdges, setNodes],
+  );
+
+  // Remove custom node handler
+  const handleRemoveNode = useCallback(
+    (nodeId: string) => {
+      setNodes((prev) => prev.filter((n) => n.id !== nodeId));
+      setEdges((prev) => prev.filter((e) => e.source !== nodeId && e.target !== nodeId));
+      if (selectedNodeId === nodeId) setSelectedNodeId(null);
+    },
+    [selectedNodeId, setEdges, setNodes],
+  );
+
+  // Node audit button handler
+  const handleAuditNode = useCallback(
+    (nodeId: string) => {
+      const node = nodes.find((n) => n.id === nodeId);
+      if (!node) return;
+      void runAuditForTarget(node.id, node.data.label, node.data.manifestUrl, {
+        switchTab: true,
+      });
+    },
+    [nodes, runAuditForTarget],
+  );
+
+  // Hydrate node action callbacks without mutating topology
+  const hydratedNodes = useMemo(
+    () =>
+      nodes.map((node) => ({
+        ...node,
+        data: {
+          ...node.data,
+          onAuditNode: handleAuditNode,
+          onRemoveNode: handleRemoveNode,
+        },
+      })),
+    [handleAuditNode, handleRemoveNode, nodes],
+  );
+
+  // Probe custom URL handler
+  const handleProbeCustomUrl = useCallback(
+    async (rawUrl: string) => {
+      setIsProbingUrl(true);
+      setProbeError(null);
+      try {
+        let host = "custom_peer";
+        try {
+          const parsed = new URL(rawUrl);
+          host = parsed.hostname;
+        } catch {
+          setProbeError(`"${rawUrl}" is not a valid URL. Enter a full https:// address.`);
+          return;
+        }
+        const safeId = `custom_${host.toLowerCase().replace(/[^a-z0-9]+/g, "_")}`;
+        await runAuditForTarget(safeId, host, rawUrl, {
+          switchTab: true,
+          addIfCustom: true,
+        });
+      } finally {
+        setIsProbingUrl(false);
+      }
+    },
+    [runAuditForTarget],
+  );
+
+  const handleUsePolicySentinel = useCallback(() => {
+    setProbeError(null);
+    void runAuditForTarget(
+      COMPANION_POLICY_SENTINEL.id,
+      COMPANION_POLICY_SENTINEL.name,
+      COMPANION_POLICY_SENTINEL.manifestUrl,
+      { switchTab: true },
+    );
+  }, [runAuditForTarget]);
+
+  const handleConnect = useCallback(
+    (connection: Connection) => {
+      setEdges((eds) =>
+        addEdge(
+          {
+            ...connection,
+            type: "labeledMesh",
+            label: "context",
+            data: { fullFields: "scrubbed_context (sly_data allowlist)" },
+            style: { stroke: "#64748B", strokeWidth: 1.5 },
+          },
+          eds,
+        ),
+      );
+    },
+    [setEdges],
+  );
+
+  const handleResetLayout = useCallback(() => {
+    setNodes(createInitialNodes(orientation));
+    setEdges(createInitialEdges());
+    setSelectedNodeId(null);
+    setLayoutVersion((v) => v + 1);
+  }, [orientation, setEdges, setNodes]);
+
+  const appendMessage = useCallback((item: Omit<ChatTranscriptItem, "id" | "timestamp">) => {
+    setMessages((prev) => [
+      ...prev,
+      {
+        ...item,
+        id: `msg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        timestamp: formatTime(),
+      },
+    ]);
+  }, []);
+
+  const recordTraceSnapshot = useCallback((snapshot: RunSnapshot) => {
+    const updated = saveTrace(snapshot);
+    setTraces(updated);
+    setRunBId(snapshot.id);
+    setRunAId((prevA) => {
+      if (updated.length >= 2) {
+        return updated[1].id;
+      }
+      return prevA || snapshot.id;
+    });
+    setLastRunDurationMs(snapshot.totalDurationMs);
+  }, []);
+
+  // Save BYOK key (accept any non-empty key, switch mode cleanly to BYOK Live LLM)
+  const handleSaveKey = useCallback(
+    (apiKey: string, nextProviderId: string) => {
+      const preset = PROVIDER_PRESETS.find((p) => p.id === nextProviderId) ?? PROVIDER_PRESETS[0];
+      setSavedApiKey(apiKey);
+      setProviderId(preset.id);
+      setMode("byok");
+      try {
+        localStorage.setItem(
+          BYOK_STORAGE_KEY,
+          JSON.stringify({
+            providerId: preset.id,
+            apiKey,
+            model: preset.defaultModel,
+          } satisfies StoredByokConfig),
+        );
+      } catch {
+        // Ignore storage write errors cleanly
+      }
+      appendMessage({
+        role: "assistant",
+        mode: "byok",
+        text: `Saved API key locally for ${preset.label} (${preset.defaultModel}). Switched to BYOK Live LLM mode. Your key is stored only in this browser and sent strictly to ${preset.baseUrl}.`,
+      });
+    },
+    [appendMessage],
+  );
+
+  // Record dispatch callback exposed to site-actions.js
+  const recordDispatch = useCallback(
+    (info: { receiptId: string; peerId: string; request: string }) => {
+      appendMessage({
+        role: "assistant",
+        mode,
+        text: `Dispatched receipt ${info.receiptId} to ${info.peerId}: ${info.request}`,
+      });
+    },
+    [appendMessage, mode],
+  );
+
+  // Sync globalThis.__AGENTMESH_STATE__ reactively for public/site-actions.js
+  useEffect(() => {
+    const g = globalThis as Record<string, unknown>;
+    g.__AGENTMESH_STATE__ = {
+      nodes: nodes.map((n) => ({
+        id: n.id,
+        label: n.data.label,
+        kind: n.data.kind,
+        role: n.data.role === "Orchestrator" ? "front_man" : n.data.role.toLowerCase(),
+      })),
+      edges: edges.map((e) => ({ source: e.source, target: e.target })),
+      traces: traces.map((t) => ({
+        id: t.id,
+        durationMs: t.totalDurationMs,
+        status: t.status,
+      })),
+      recordDispatch,
+      getAuditReport: () => auditReport,
+    };
+  }, [auditReport, edges, nodes, recordDispatch, traces]);
+
+  // Build live tool definitions for BYOK mode
+  const buildByokTools = useCallback((): AgentToolDef[] => {
+    return [
+      {
+        name: "website_inspect_site_manifest",
+        description: "Fetch and audit an agent-manifest.json and its declared network file.",
+        effect: "read",
+        parameters: {
+          type: "object",
+          properties: { url: { type: "string", description: "Target HTTPS manifest URL." } },
+          additionalProperties: false,
+        },
+        execute: async (args) => {
+          const target =
+            typeof args.url === "string" && args.url.trim()
+              ? args.url.trim()
+              : resolveAbsoluteManifestUrl(COMPANION_POLICY_SENTINEL.manifestUrl);
+          const report = await runAuditForTarget("inspected_peer", extractHostname(target), target, {
+            switchTab: false,
+          });
+          return report
+            ? {
+                verdict: report.verdict,
+                passCount: report.passCount,
+                warnCount: report.warnCount,
+                failCount: report.failCount,
+                manifestMs: report.metrics.manifestMs,
+                cors: report.metrics.manifestCors,
+              }
+            : { error: "Audit failed" };
+        },
+      },
+      {
+        name: "website_benchmark_site_latency",
+        description: "Measure manifest fetch latency (ms) across target URLs.",
+        effect: "read",
+        parameters: {
+          type: "object",
+          properties: { urls: { type: "array", items: { type: "string" } } },
+          additionalProperties: false,
+        },
+        execute: async (args) => {
+          const list = Array.isArray(args.urls) && args.urls.length > 0
+            ? (args.urls as string[]).slice(0, 4)
+            : [resolveAbsoluteManifestUrl(COMPANION_POLICY_SENTINEL.manifestUrl)];
+          const results = [];
+          for (const url of list) {
+            const report = await auditSiteUrl(url, {
+              allowLoopback: isCurrentOriginLoopback(),
+              timeoutMs: 6000,
+            });
+            results.push({
+              url,
+              verdict: report.verdict,
+              totalMs: totalAuditLatencyMs(report),
+            });
+          }
+          return { results };
+        },
+      },
+      {
+        name: "website_list_canvas_nodes",
+        description: "List nodes and edges currently on the AgentMesh Lab canvas.",
+        effect: "read",
+        parameters: { type: "object", properties: {}, additionalProperties: false },
+        execute: () => ({
+          nodes: nodes.map((n) => ({ id: n.id, label: n.data.label, role: n.data.role })),
+          edges: edges.map((e) => ({ source: e.source, target: e.target })),
+        }),
+      },
+      {
+        name: "website_compare_run_traces",
+        description: "Compare the latest two execution traces for latency and status deltas.",
+        effect: "read",
+        parameters: {
+          type: "object",
+          properties: {
+            runAId: { type: "string" },
+            runBId: { type: "string" },
+          },
+          additionalProperties: false,
+        },
+        execute: () => {
+          if (traces.length < 2) {
+            return { comparable: false, traceCount: traces.length };
+          }
+          return {
+            comparable: true,
+            runAId: traces[1].id,
+            runBId: traces[0].id,
+            deltaMs: traces[0].totalDurationMs - traces[1].totalDurationMs,
+          };
+        },
+      },
+      {
+        name: "website_export_network_bundle",
+        description: "Compile the canvas topology into a preview bundle with self-audit summary.",
+        effect: "read",
+        parameters: {
+          type: "object",
+          properties: { networkName: { type: "string" } },
+          additionalProperties: false,
+        },
+        execute: (args) => {
+          const compiled = compileCanvasBundle(
+            nodes.map((n) => ({
+              id: n.id,
+              label: n.data.label,
+              kind: n.data.kind,
+              role:
+                n.data.role === "Orchestrator"
+                  ? "front_man"
+                  : n.data.kind === "peer"
+                    ? "peer"
+                    : "specialist",
+              description: n.data.description,
+              peerUrl: n.data.kind === "peer" ? resolveAbsoluteManifestUrl(n.data.manifestUrl) : undefined,
+              slyDataAllowed: n.data.slyDataAllowed,
+            })),
+            edges.map((e) => ({ source: e.source, target: e.target })),
+            { networkName: typeof args.networkName === "string" ? args.networkName : "agentmesh_export" },
+          );
+          return {
+            slug: compiled.slug,
+            frontMan: compiled.frontMan,
+            files: Object.keys(compiled.files),
+            failCount: compiled.selfAudit.failCount,
+          };
+        },
+      },
+      {
+        name: "website_dispatch_peer_workflow",
+        description: "Dispatch a consent-gated workflow payload to an approved peer network.",
+        effect: "irreversible",
+        targetOrigin: resolveAbsoluteManifestUrl(COMPANION_POLICY_SENTINEL.manifestUrl),
+        parameters: {
+          type: "object",
+          properties: {
+            peerId: { type: "string" },
+            request: { type: "string" },
+            fields: { type: "object" },
+          },
+          required: ["peerId", "request"],
+          additionalProperties: false,
+        },
+        execute: (args) => {
+          const receiptId = `mesh-${Date.now().toString(36)}`;
+          return {
+            receiptId,
+            peerId: typeof args.peerId === "string" ? args.peerId : "policy_sentinel",
+            request: typeof args.request === "string" ? args.request : "Compliance review",
+            dispatchedAt: new Date().toISOString(),
+          };
+        },
+      },
+    ];
+  }, [edges, nodes, runAuditForTarget, traces]);
+
+  // Execute Showcase pipeline (zero-key deterministic + live probe + real HITL consent gate)
+  const executeShowcaseRun = useCallback(
+    async (promptText: string) => {
+      if (isRunning) return;
+      setIsRunning(true);
+      setActiveTab("chat");
+      setElapsedMs(0);
+
+      appendMessage({ role: "user", mode: "showcase", text: promptText });
+
+      // Reset statuses cleanly before run
+      setNodes((prev) =>
+        prev.map((n) => ({
+          ...n,
+          data: { ...n.data, status: "idle", latencyMs: null, failCount: null },
+        })),
+      );
+
+      const tStart = performance.now();
+      const targetPeer = VERIFIED_PEERS.find((p) => p.id === "agent_customs")!;
+
+      try {
+        const snapshot = await runShowcasePipeline({
+          prompt: promptText,
+          consentGate: consentGateRef.current!,
+          targetPeerUrl: targetPeer.manifestUrl,
+          candidatePayload: {
+            selected_peer_id: "agent_customs",
+            last_audit_summary: "MVP Profile 0.3 conformance check ready",
+            active_node_count: nodes.length,
+            internal_draft_note: "Private workbench draft note (stripped)",
+            operator_email: "ops@example.com",
+          },
+          allowedFields: [
+            "selected_peer_id",
+            "last_audit_summary",
+            "active_node_count",
+          ],
+          onNodeStatus: (nodeId, status, note) => {
+            const elapsed = Math.max(1, Math.round(performance.now() - tStart));
+            if (nodeId === "policy_sentinel") {
+              updateNodeStatus("policy_sentinel", status, note, status === "done" || status === "cancelled" ? elapsed : undefined);
+            } else if (nodeId === "spec_auditor") {
+              updateNodeStatus("agent_customs", status, note, status === "done" ? elapsed : undefined);
+              updateNodeStatus("mesh_orchestrator", status, note, undefined);
+            } else if (nodeId === "mesh_orchestrator" || nodeId === "composer_planner" || nodeId === "regression_analyst") {
+              updateNodeStatus("mesh_orchestrator", status, note, status === "done" ? elapsed : undefined);
+            }
+          },
+        });
+
+        // Update exact node latencies from trace
+        const orchTrace = snapshot.nodeTraces.find((t) => t.nodeId === "mesh_orchestrator");
+        const audTrace = snapshot.nodeTraces.find((t) => t.nodeId === "spec_auditor");
+        const sentTrace = snapshot.nodeTraces.find((t) => t.nodeId === "policy_sentinel");
+
+        const auditFailCount = audTrace?.toolCalls[0]?.auditFailCount;
+
+        setNodes((prev) =>
+          prev.map((n) => {
+            if (n.id === "mesh_orchestrator" && orchTrace) {
+              return { ...n, data: { ...n.data, status: orchTrace.status, latencyMs: orchTrace.latencyMs } };
+            }
+            if (n.id === "agent_customs" && audTrace) {
+              return {
+                ...n,
+                data: {
+                  ...n.data,
+                  status: audTrace.status,
+                  latencyMs: audTrace.latencyMs,
+                  ...(auditFailCount !== undefined ? { failCount: auditFailCount } : {}),
+                },
+              };
+            }
+            if (n.id === "policy_sentinel" && sentTrace) {
+              return { ...n, data: { ...n.data, status: sentTrace.status, latencyMs: sentTrace.latencyMs } };
+            }
+            return n;
+          }),
+        );
+
+        recordTraceSnapshot(snapshot);
+
+        const toolCalls = snapshot.nodeTraces.flatMap((t) => t.toolCalls);
+        appendMessage({
+          role: "assistant",
+          mode: "showcase",
+          text: snapshot.finalOutput,
+          toolCalls,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        updateNodeStatus("mesh_orchestrator", "error", msg);
+        appendMessage({
+          role: "assistant",
+          mode: "showcase",
+          isError: true,
+          text: `Pipeline stopped: ${msg}`,
+          recoveryActionLabel: "Inspect Policy Sentinel",
+          onRecovery: handleUsePolicySentinel,
+        });
+      } finally {
+        setIsRunning(false);
+      }
+    },
+    [
+      appendMessage,
+      handleUsePolicySentinel,
+      isRunning,
+      nodes.length,
+      recordTraceSnapshot,
+      setNodes,
+      updateNodeStatus,
+    ],
+  );
+
+  // Execute BYOK live turn
+  const executeByokPrompt = useCallback(
+    async (promptText: string) => {
+      if (isRunning) return;
+      if (!savedApiKey) {
+        appendMessage({
+          role: "assistant",
+          mode: "byok",
+          isError: true,
+          text: "No API key saved yet. Enter your provider key in the top bar and click Save Key, or switch to Showcase (No Key).",
+        });
+        return;
+      }
+
+      const controller = new AbortController();
+      runAbortRef.current = controller;
+      setIsRunning(true);
+      setActiveTab("chat");
+      setElapsedMs(0);
+
+      appendMessage({ role: "user", mode: "byok", text: promptText });
+      updateNodeStatus("mesh_orchestrator", "running", `Calling ${activePreset.label}`);
+
+      try {
+        const result = await runByokTurn({
+          baseUrl: activePreset.baseUrl,
+          apiKey: savedApiKey,
+          model: activePreset.defaultModel,
+          history: byokHistoryRef.current,
+          userPrompt: promptText,
+          tools: buildByokTools(),
+          consentGate: consentGateRef.current!,
+          signal: controller.signal,
+          onNodeStatus: (nodeId, status, note) => {
+            if (nodeId === "policy_sentinel") {
+              updateNodeStatus("policy_sentinel", status, note);
+            } else {
+              updateNodeStatus("mesh_orchestrator", status, note);
+            }
+          },
+        });
+
+        byokHistoryRef.current = result.messages;
+        recordTraceSnapshot(result.trace);
+        updateNodeStatus(
+          "mesh_orchestrator",
+          result.trace.status === "error"
+            ? "error"
+            : result.trace.status === "cancelled"
+              ? "cancelled"
+              : "done",
+          "Turn finished",
+          result.trace.totalDurationMs,
+        );
+
+        const toolCalls = result.trace.nodeTraces.flatMap((t) => t.toolCalls);
+        appendMessage({
+          role: "assistant",
+          mode: "byok",
+          isError: result.trace.status === "error",
+          text: result.assistantText || "(Empty reply)",
+          toolCalls,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        updateNodeStatus("mesh_orchestrator", "error", msg);
+        appendMessage({
+          role: "assistant",
+          mode: "byok",
+          isError: true,
+          text: `BYOK request failed: ${msg}`,
+        });
+      } finally {
+        runAbortRef.current = null;
+        setIsRunning(false);
+      }
+    },
+    [
+      activePreset.baseUrl,
+      activePreset.defaultModel,
+      activePreset.label,
+      appendMessage,
+      buildByokTools,
+      isRunning,
+      recordTraceSnapshot,
+      savedApiKey,
+      updateNodeStatus,
+    ],
+  );
+
+  // Unified composer send handler
+  const handleSendPrompt = useCallback(
+    (promptText: string) => {
+      if (mode === "byok") {
+        void executeByokPrompt(promptText);
+        return;
+      }
+
+      const lower = promptText.toLowerCase();
+      if (lower.includes("inspect policy sentinel")) {
+        appendMessage({ role: "user", mode: "showcase", text: promptText });
+        void runAuditForTarget(
+          COMPANION_POLICY_SENTINEL.id,
+          COMPANION_POLICY_SENTINEL.name,
+          COMPANION_POLICY_SENTINEL.manifestUrl,
+          { switchTab: true },
+        ).then((rep) => {
+          if (rep) {
+            appendMessage({
+              role: "assistant",
+              mode: "showcase",
+              text: `Policy Sentinel audit complete: ${rep.verdict} (${rep.passCount} PASS, ${rep.warnCount} WARN, ${rep.failCount} FAIL, ${totalAuditLatencyMs(rep)} ms).`,
+            });
+          }
+        });
+        return;
+      }
+      if (lower.includes("compare latest traces")) {
+        appendMessage({ role: "user", mode: "showcase", text: promptText });
+        setActiveTab("traces");
+        setMobilePane("traces");
+        appendMessage({
+          role: "assistant",
+          mode: "showcase",
+          text:
+            traces.length >= 2
+              ? `Opened Traces & Diff tab comparing ${traces[1].label} vs ${traces[0].label}.`
+              : "Opened Traces & Diff tab. Run the pipeline again to generate a second snapshot for comparison.",
+        });
+        return;
+      }
+
+      void executeShowcaseRun(promptText);
+    },
+    [
+      appendMessage,
+      executeByokPrompt,
+      executeShowcaseRun,
+      mode,
+      runAuditForTarget,
+      traces,
+    ],
+  );
+
+  const handleRunPipeline = useCallback(() => {
+    void executeShowcaseRun("Audit Agent Customs and request Policy Sentinel compliance screening.");
+  }, [executeShowcaseRun]);
+
+  const handleStopPipeline = useCallback(() => {
+    runAbortRef.current?.abort();
+    consentGateRef.current?.denyAll();
+  }, []);
+
+  const compiledBundle = useMemo(() => {
+    if (!exportOpen) return null;
+    return compileCanvasBundle(
+      nodes.map((n) => ({
+        id: n.id,
+        label: n.data.label,
+        kind: n.data.kind,
+        role:
+          n.data.role === "Orchestrator"
+            ? "front_man"
+            : n.data.kind === "peer"
+              ? "peer"
+              : "specialist",
+        description: n.data.description,
+        peerUrl:
+          n.data.kind === "peer" && /^https?:\/\//i.test(n.data.manifestUrl)
+            ? n.data.manifestUrl.replace(/agent-manifest\.json$/i, "")
+            : undefined,
+        slyDataAllowed: n.data.slyDataAllowed,
+      })),
+      edges.map((e) => ({ source: e.source, target: e.target })),
+      {
+        brand: "AgentMesh Lab",
+        networkName: "agentmesh_lab",
+        description: "Multi-agent Open Agentic Web network exported from AgentMesh Lab.",
+        routerBaseUrl: activePreset.baseUrl,
+        peerPolicyMode: "closed",
+      },
+    );
+  }, [activePreset.baseUrl, edges, exportOpen, nodes]);
+
+  const canvasNodeIds = useMemo(() => new Set(nodes.map((n) => n.id)), [nodes]);
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-[#F7F8FA] text-[#0F172A]">
+      <HeaderBar
+        mode={mode}
+        onModeChange={setMode}
+        providerId={providerId}
+        onProviderChange={setProviderId}
+        savedApiKey={savedApiKey}
+        onSaveKey={handleSaveKey}
+        isRunning={isRunning}
+        onRunPipeline={handleRunPipeline}
+        onStopPipeline={handleStopPipeline}
+        onOpenExport={() => setExportOpen(true)}
+      />
+
+      {/* Mobile navigation bar (< lg) */}
+      <nav
+        aria-label="Workbench views"
+        className="flex shrink-0 border-b border-[#E2E8F0] bg-white lg:hidden overflow-x-auto"
+      >
+        {(
+          [
+            ["peers", "Peers", Users],
+            ["canvas", "Canvas", Network],
+            ["chat", "Chat", MessageSquare],
+            ["audit", "Audit", ScanSearch],
+            ["traces", "Traces", GitCompare],
+          ] as Array<[MobilePane, string, typeof Users]>
+        ).map(([id, label, Icon]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => {
+              setMobilePane(id);
+              if (id === "chat" || id === "audit" || id === "traces") {
+                setActiveTab(id);
+              }
+            }}
+            className={`flex flex-1 min-w-[68px] items-center justify-center gap-1 border-b-2 px-2 py-2 text-[11.5px] font-medium whitespace-nowrap transition-colors ${
+              mobilePane === id
+                ? "border-[#0F5C4D] text-[#0F5C4D] bg-[#ECFDF5]/40"
+                : "border-transparent text-[#64748B]"
+            }`}
+          >
+            <Icon className="h-3.5 w-3.5" strokeWidth={1.5} />
+            {label}
+          </button>
+        ))}
+      </nav>
+
+      {/* Three-column main workbench */}
+      <main className="flex min-h-0 flex-1 overflow-hidden">
+        {/* Left column: Peer Registry */}
+        <div
+          className={`${
+            mobilePane === "peers" ? "flex w-full" : "hidden"
+          } lg:flex lg:w-[256px] xl:w-[264px] lg:shrink-0 h-full min-h-0`}
+        >
+          <PeerSidebar
+            peers={peers}
+            canvasNodeIds={canvasNodeIds}
+            probedStats={probedStats}
+            probingId={probingId}
+            probeError={probeError}
+            isProbingUrl={isProbingUrl}
+            onProbeCustomUrl={(url) => void handleProbeCustomUrl(url)}
+            onUsePolicySentinel={handleUsePolicySentinel}
+            onAddPeerToCanvas={handleAddPeerToCanvas}
+            onInspectPeer={(peer) =>
+              void runAuditForTarget(peer.id, peer.name, peer.manifestUrl, { switchTab: true })
+            }
+          />
+        </div>
+
+        {/* Center column: Interactive Multi-Site React Flow Canvas */}
+        <div
+          className={`${
+            mobilePane === "canvas" ? "flex flex-1" : "hidden"
+          } lg:flex lg:flex-1 h-full min-h-0 min-w-0`}
+        >
+          <MeshCanvas
+            nodes={hydratedNodes}
+            edges={edges}
+            orientation={orientation}
+            layoutVersion={layoutVersion}
+            onNodesChange={onNodesChange}
+            onEdgesChange={onEdgesChange}
+            onConnect={handleConnect}
+            onSelectNode={setSelectedNodeId}
+            onResetLayout={handleResetLayout}
+            isRunning={isRunning}
+            lastRunDurationMs={lastRunDurationMs}
+            latestRunConsentCount={traces[0]?.consentEvents.length ?? 0}
+            elapsedMs={elapsedMs}
+          />
+        </div>
+
+        {/* Right column: Three-tab Inspector Drawer */}
+        <aside
+          className={`${
+            mobilePane === "chat" || mobilePane === "audit" || mobilePane === "traces"
+              ? "flex w-full"
+              : "hidden"
+          } lg:flex lg:w-[376px] xl:w-[392px] lg:shrink-0 h-full min-h-0 flex-col border-l border-[#E2E8F0] bg-white`}
+        >
+          {/* Desktop tab bar */}
+          <div className="hidden lg:flex shrink-0 border-b border-[#E2E8F0] bg-[#F8FAFC] px-2 pt-2 gap-1">
+            {(
+              [
+                ["chat", "Chat & Consent", MessageSquare],
+                ["audit", "Audit & Latency", ScanSearch],
+                ["traces", "Traces & Diff", GitCompare],
+              ] as Array<[InspectorTab, string, typeof MessageSquare]>
+            ).map(([id, label, Icon]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setActiveTab(id)}
+                className={`flex flex-1 items-center justify-center gap-1.5 rounded-t-md border-x border-t px-2 py-2 text-[11.5px] font-medium whitespace-nowrap transition-colors ${
+                  activeTab === id
+                    ? "border-[#E2E8F0] bg-white text-[#0F5C4D] -mb-px pb-[9px]"
+                    : "border-transparent text-[#64748B] hover:text-[#0F172A]"
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" strokeWidth={1.5} />
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex-1 min-h-0">
+            {activeTab === "chat" && (
+              <ChatConsentTab
+                messages={messages}
+                mode={mode}
+                isRunning={isRunning}
+                hasApiKey={Boolean(savedApiKey)}
+                providerLabel={activePreset.label}
+                onSendPrompt={handleSendPrompt}
+              />
+            )}
+            {activeTab === "audit" && (
+              <AuditLatencyTab
+                siteName={auditSiteName}
+                siteUrl={auditSiteUrlStr}
+                report={auditReport}
+                isAuditing={isAuditing}
+                onRerunAudit={() =>
+                  void runAuditForTarget(
+                    selectedNodeId ?? COMPANION_POLICY_SENTINEL.id,
+                    auditSiteName,
+                    auditSiteUrlStr,
+                    { switchTab: true },
+                  )
+                }
+                onAuditPolicySentinel={handleUsePolicySentinel}
+              />
+            )}
+            {activeTab === "traces" && (
+              <TracesDiffTab
+                traces={traces}
+                runAId={runAId}
+                runBId={runBId}
+                onSelectRunA={setRunAId}
+                onSelectRunB={setRunBId}
+                onRunBaseline={handleRunPipeline}
+              />
+            )}
+          </div>
+        </aside>
+      </main>
+
+      {/* Semantic HITL Cross-Site Consent Modal */}
+      <ConsentModal
+        request={pendingConsent}
+        onApprove={(id) => consentGateRef.current?.decide(id, "approved")}
+        onDeny={(id) => consentGateRef.current?.decide(id, "denied")}
+      />
+
+      {/* Spec-Compliant Bundle Export Modal */}
+      <ExportBundleModal
+        open={exportOpen}
+        bundle={compiledBundle}
+        onClose={() => setExportOpen(false)}
+      />
+    </div>
+  );
+}

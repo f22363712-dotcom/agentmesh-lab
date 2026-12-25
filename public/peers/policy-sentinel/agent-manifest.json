@@ -1,0 +1,139 @@
+{
+  "brand": "Policy Sentinel",
+  "description": "Independent Open Agentic Web peer for compliance screening, payload field redaction checks, and risk summarization.",
+  "networks": [
+    {
+      "name": "policy_sentinel",
+      "front_man": "policy_coordinator",
+      "hocon": "./policy_sentinel.network.json",
+      "description": "Screens cross-site workflow payloads and agent manifests for compliance and privacy risks.",
+      "tags": [
+        "agentified-website",
+        "compliance",
+        "privacy",
+        "peer"
+      ],
+      "sample_queries": [
+        "Screen this payload object for leaked secrets or unapproved fields.",
+        "Check whether a manifest satisfies closed peer policy and explicit sly_data rules.",
+        "Summarize the compliance risk of forwarding a workflow payload."
+      ]
+    }
+  ],
+  "llm_router": {
+    "base_url": "https://api.otari.ai/api/v1",
+    "byok_router": "https://api.otari.ai/api/v1",
+    "mock": false,
+    "publisher_funded": false
+  },
+  "allowed_peers": [
+    "https://f22363712-dotcom.github.io"
+  ],
+  "peer_policy": {
+    "mode": "closed",
+    "deny_origins": [],
+    "note": "Read-only compliance reviewer peer accepting calls from allowlisted partner origins."
+  },
+  "agent_mcp": {
+    "protocol": "nsdeploy-agent-mcp/v1",
+    "network": "policy_sentinel",
+    "front_man": "policy_coordinator",
+    "available": false,
+    "reason": "Static peer bundle; public MCP facade requires an application host."
+  },
+  "theme": {
+    "primary": "#10b981"
+  },
+  "linking": {
+    "protocol": "nsdeploy-link/v1",
+    "exports": [
+      {
+        "network": "policy_sentinel",
+        "front_man": "policy_coordinator",
+        "aliases": [
+          "policy_sentinel",
+          "policy_coordinator"
+        ],
+        "url": "policy_sentinel"
+      }
+    ],
+    "imports": [],
+    "link_updates": {
+      "mode": "browser-local"
+    }
+  },
+  "deployment": {
+    "mode": "static",
+    "self_contained_runtime": true,
+    "browser_mock": false,
+    "direct_byok": true,
+    "direct_mcp_requires_cors": true,
+    "public_mcp_facade": false
+  },
+  "actions": {
+    "version": 1,
+    "module": "./site-actions.js",
+    "bridge": "./bridge/action-bridge.html",
+    "agentTools": [
+      "check_policy_rules",
+      "screen_payload_fields",
+      "summarize_compliance_risk"
+    ],
+    "effects": {
+      "read": [
+        "check_policy_rules",
+        "screen_payload_fields",
+        "summarize_compliance_risk"
+      ]
+    },
+    "definitions": [
+      {
+        "name": "check_policy_rules",
+        "effect": "read",
+        "description": "Evaluate a manifest summary or workflow metadata against Open Agentic Web privacy and peer-policy rules.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "peerPolicyMode": { "type": "string" },
+            "hasWildcardSlyData": { "type": "boolean" },
+            "usesHttps": { "type": "boolean" }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "screen_payload_fields",
+        "effect": "read",
+        "description": "Inspect payload field names and sample values for secret patterns, emails, or card numbers.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "payload": { "type": "object" },
+            "allowedFields": {
+              "type": "array",
+              "items": { "type": "string" }
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "summarize_compliance_risk",
+        "effect": "read",
+        "description": "Summarize compliance risk findings into a low, medium, or high rating with plain-language next steps.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "issueCount": { "type": "integer", "minimum": 0 },
+            "secretDetected": { "type": "boolean" },
+            "unapprovedFields": {
+              "type": "array",
+              "items": { "type": "string" }
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,85 @@
+/**
+ * Policy Sentinel — Read-only Action Bridge.
+ */
+import { ACTION_DEFINITIONS } from "../site-actions.js";
+
+export const BRIDGE_PROTOCOL = "agentmesh-action-bridge/v1";
+
+export function registerActions(registry) {
+  if (!registry || typeof registry.register !== "function") return;
+  for (const def of ACTION_DEFINITIONS) {
+    registry.register({
+      ...def,
+      availability: "bridge",
+      callerOrigins: ["*"],
+    });
+  }
+}
+
+export async function serveBridge() {
+  if (typeof window === "undefined") return;
+  const actionMap = new Map(ACTION_DEFINITIONS.map((a) => [a.name, a]));
+
+  window.addEventListener("message", async (event) => {
+    const msg = event.data;
+    if (!msg || typeof msg !== "object" || msg.protocol !== BRIDGE_PROTOCOL) return;
+    const replyTarget = event.ports && event.ports[0] ? event.ports[0] : event.source;
+    const postReply = (payload) => {
+      if (!replyTarget || typeof replyTarget.postMessage !== "function") return;
+      if (event.ports && event.ports[0]) {
+        replyTarget.postMessage(payload);
+      } else if (event.origin && event.origin !== "null") {
+        replyTarget.postMessage(payload, event.origin);
+      }
+    };
+
+    if (msg.type === "list") {
+      postReply({
+        protocol: BRIDGE_PROTOCOL,
+        id: msg.id,
+        ok: true,
+        actions: ACTION_DEFINITIONS.map(({ name, effect, description }) => ({
+          name,
+          effect,
+          description,
+        })),
+      });
+      return;
+    }
+
+    if (msg.type === "call") {
+      const action = actionMap.get(msg.action);
+      if (!action) {
+        postReply({
+          protocol: BRIDGE_PROTOCOL,
+          id: msg.id,
+          ok: false,
+          error: `Unknown bridge action: ${String(msg.action)}`,
+        });
+        return;
+      }
+      try {
+        const result = await action.execute(msg.args || {});
+        postReply({ protocol: BRIDGE_PROTOCOL, id: msg.id, ok: true, result });
+      } catch (err) {
+        postReply({
+          protocol: BRIDGE_PROTOCOL,
+          id: msg.id,
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+  });
+
+  if (window.parent && window.parent !== window) {
+    window.parent.postMessage(
+      {
+        protocol: BRIDGE_PROTOCOL,
+        type: "ready",
+        actions: ACTION_DEFINITIONS.map((a) => a.name),
+      },
+      "*",
+    );
+  }
+}

@@ -1,0 +1,146 @@
+import { describe, expect, it } from "vitest";
+import {
+  computeLineDiff,
+  computeTraceDiff,
+  deleteTrace,
+  loadTraces,
+  saveTrace,
+  TRACE_STORAGE_KEY,
+  type RunSnapshot,
+} from "../src/core/traceDiff";
+
+function makeSnapshot(overrides: Partial<RunSnapshot> = {}): RunSnapshot {
+  return {
+    id: "run-a",
+    label: "Run A",
+    mode: "showcase",
+    prompt: "Audit peer",
+    status: "completed",
+    startedAt: "2026-12-26T00:00:00.000Z",
+    endedAt: "2026-12-26T00:00:01.000Z",
+    totalDurationMs: 1000,
+    finalOutput: "line 1\nline 2\nline 3",
+    nodeTraces: [
+      {
+        nodeId: "spec_auditor",
+        label: "Spec Auditor",
+        status: "done",
+        startedAt: "2026-12-26T00:00:00.000Z",
+        latencyMs: 250,
+        outputText: "PASS",
+        toolCalls: [],
+      },
+      {
+        nodeId: "policy_sentinel",
+        label: "Policy Sentinel",
+        status: "done",
+        startedAt: "2026-12-26T00:00:00.300Z",
+        latencyMs: 500,
+        outputText: "approved",
+        toolCalls: [],
+      },
+    ],
+    consentEvents: [
+      {
+        id: "c1",
+        actionName: "dispatch_peer_workflow",
+        targetOrigin: "https://example.org",
+        effect: "irreversible",
+        decision: "approved",
+        passedFields: ["peerId"],
+        blockedFields: [],
+        decidedAt: "2026-12-26T00:00:00.500Z",
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function makeMemoryStorage() {
+  const map = new Map<string, string>();
+  return {
+    getItem: (k: string) => map.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      map.set(k, v);
+    },
+  };
+}
+
+describe("traceDiff", () => {
+  it("computes exact latency deltas, status transitions, output line diff, and consent diff", () => {
+    const runA = makeSnapshot();
+    const runB = makeSnapshot({
+      id: "run-b",
+      label: "Run B",
+      status: "cancelled",
+      totalDurationMs: 1350,
+      finalOutput: "line 1\nline 2 modified\nline 3",
+      nodeTraces: [
+        {
+          nodeId: "spec_auditor",
+          label: "Spec Auditor",
+          status: "done",
+          startedAt: "2026-12-26T00:01:00.000Z",
+          latencyMs: 400,
+          outputText: "PASS",
+          toolCalls: [],
+        },
+        {
+          nodeId: "policy_sentinel",
+          label: "Policy Sentinel",
+          status: "cancelled",
+          startedAt: "2026-12-26T00:01:00.400Z",
+          latencyMs: 200,
+          outputText: "denied",
+          toolCalls: [],
+        },
+      ],
+      consentEvents: [
+        {
+          id: "c2",
+          actionName: "dispatch_peer_workflow",
+          targetOrigin: "https://example.org",
+          effect: "irreversible",
+          decision: "denied",
+          passedFields: ["peerId"],
+          blockedFields: [],
+          decidedAt: "2026-12-26T00:01:00.600Z",
+        },
+      ],
+    });
+
+    const diff = computeTraceDiff(runA, runB);
+    expect(diff.totalDurationDeltaMs).toBe(350);
+    expect(diff.statusChanged).toBe(true);
+    expect(diff.nodeDiffs.find((n) => n.nodeId === "spec_auditor")?.latencyDeltaMs).toBe(150);
+    expect(diff.nodeDiffs.find((n) => n.nodeId === "policy_sentinel")?.statusChanged).toBe(true);
+    expect(diff.consentDiffs[0]).toMatchObject({
+      decisionA: "approved",
+      decisionB: "denied",
+      changed: true,
+    });
+    expect(diff.outputDiff.some((l) => l.kind === "removed" && l.text === "line 2")).toBe(true);
+    expect(diff.outputDiff.some((l) => l.kind === "added" && l.text === "line 2 modified")).toBe(true);
+  });
+
+  it("handles identical lines cleanly in computeLineDiff", () => {
+    const lines = computeLineDiff("a\nb", "a\nb");
+    expect(lines.every((l) => l.kind === "same")).toBe(true);
+  });
+
+  it("persists, caps at 25 runs, deletes, and survives corrupt JSON", () => {
+    const storage = makeMemoryStorage();
+    storage.setItem(TRACE_STORAGE_KEY, "{broken json");
+    expect(loadTraces(storage)).toEqual([]);
+
+    for (let i = 0; i < 30; i += 1) {
+      saveTrace(makeSnapshot({ id: `run-${i}`, label: `Run ${i}` }), storage);
+    }
+    const loaded = loadTraces(storage);
+    expect(loaded).toHaveLength(25);
+    expect(loaded[0].id).toBe("run-29");
+
+    const afterDelete = deleteTrace("run-29", storage);
+    expect(afterDelete.some((t) => t.id === "run-29")).toBe(false);
+  });
+});

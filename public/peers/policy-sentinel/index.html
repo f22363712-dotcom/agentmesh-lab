@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Policy Sentinel — Open Agentic Web Peer</title>
+    <link rel="agent-manifest" href="./agent-manifest.json" />
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0b1120;
+        --card: #111827;
+        --border: #1e293b;
+        --text: #e2e8f0;
+        --muted: #94a3b8;
+        --accent: #10b981;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        background: var(--bg);
+        color: var(--text);
+        font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+      }
+      main {
+        width: 100%;
+        max-width: 560px;
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        padding: 28px;
+      }
+      .badge {
+        display: inline-block;
+        padding: 3px 10px;
+        border-radius: 999px;
+        font-size: 12px;
+        font-weight: 600;
+        color: #6ee7b7;
+        background: rgba(16, 185, 129, 0.14);
+        border: 1px solid rgba(16, 185, 129, 0.3);
+      }
+      h1 { margin: 14px 0 8px; font-size: 24px; letter-spacing: -0.02em; }
+      p { margin: 0 0 18px; color: var(--muted); line-height: 1.55; font-size: 14px; }
+      ul { list-style: none; padding: 0; margin: 0 0 20px; display: grid; gap: 8px; }
+      li {
+        padding: 10px 12px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: rgba(15, 23, 42, 0.65);
+        font-size: 13px;
+      }
+      code { color: #93c5fd; font-family: ui-monospace, SFMono-Regular, monospace; }
+      nav { display: flex; flex-wrap: wrap; gap: 10px; font-size: 13px; }
+      a {
+        color: #38bdf8;
+        text-decoration: none;
+        padding: 6px 10px;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+      }
+      a:hover { border-color: #38bdf8; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <span class="badge">Companion Peer · MVP Profile 0.3</span>
+      <h1>Policy Sentinel</h1>
+      <p>
+        Independent compliance and privacy-field reviewer peer published alongside
+        AgentMesh Lab. Screens outgoing cross-site payloads for secrets, PII, and
+        policy violations before any workflow crosses origin boundaries.
+      </p>
+      <ul>
+        <li><code>check_policy_rules</code> — Evaluate manifest or workflow rules against baseline privacy checks.</li>
+        <li><code>screen_payload_fields</code> — Flag API keys, bearer tokens, emails, or undeclared context fields.</li>
+        <li><code>summarize_compliance_risk</code> — Compute a plain-language risk rating (low / medium / high).</li>
+      </ul>
+      <nav>
+        <a href="./agent-manifest.json">agent-manifest.json</a>
+        <a href="./policy_sentinel.network.json">policy_sentinel.network.json</a>
+        <a href="./links.json">links.json</a>
+        <a href="./bridge/action-bridge.html">action-bridge.html</a>
+      </nav>
+    </main>
+  </body>
+</html>

@@ -1,0 +1,11 @@
+node_modules
+dist
+.env*
+qa_screenshots
+conformance_reports
+STATE_GRAPH.json
+ITERATION_LOG.md
+SPEC_CONTRACT.md
+*.local
+.DS_Store
+Thumbs.db
