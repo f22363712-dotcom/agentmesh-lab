@@ -261,13 +261,14 @@ export function App() {
       setIsAuditing(true);
       setProbingId(peerId);
       setProbeError(null);
+      const prevPeerId = auditPeerIdRef.current;
+      auditPeerIdRef.current = peerId;
       const cachedPeerStats = probedStatsRef.current[peerId];
       if (cachedPeerStats) {
         setAuditReport(cachedPeerStats.report);
       } else {
-        setAuditReport((prev) => (auditPeerIdRef.current === peerId ? prev : null));
+        setAuditReport((prev) => (prevPeerId === peerId ? prev : null));
       }
-      auditPeerIdRef.current = peerId;
       setAuditPeerId(peerId);
       setAuditSiteName(siteName);
       setAuditSiteUrlStr(manifestUrl);

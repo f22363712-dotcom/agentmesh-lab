@@ -269,7 +269,10 @@ def main() -> int:
                         state="visible", timeout=20000
                     )
                     right_panel.get_by_text("Running live conformance checks...").wait_for(
-                        state="hidden", timeout=10000
+                        state="hidden", timeout=15000
+                    )
+                    right_panel.get_by_text("Refreshing...").wait_for(
+                        state="hidden", timeout=15000
                     )
                     page.wait_for_timeout(400)
                 checks["ecosystem_node_count"] = page.locator(".react-flow__node").count()
