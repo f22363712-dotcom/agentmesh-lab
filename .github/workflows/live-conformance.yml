@@ -1,0 +1,65 @@
+name: Live Conformance Audit
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Clone official conformance checker
+        run: git clone --depth 1 https://github.com/cognizant-ai-labs/agentic-web.git /tmp/agentic-web
+
+      - name: Locate or install Chrome
+        id: chrome
+        run: |
+          if command -v google-chrome >/dev/null 2>&1; then
+            echo "path=$(command -v google-chrome)" >> "$GITHUB_OUTPUT"
+          elif command -v chromium >/dev/null 2>&1; then
+            echo "path=$(command -v chromium)" >> "$GITHUB_OUTPUT"
+          else
+            npx --yes @puppeteer/browsers install chrome@stable --path /tmp/chrome
+            CHROME_BIN=$(find /tmp/chrome -type f -name chrome | head -n 1)
+            echo "path=$CHROME_BIN" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run official check_site.mjs on live main site and peer
+        run: |
+          mkdir -p reports
+          node /tmp/agentic-web/conformance/check_site.mjs \
+            "https://f22363712-dotcom.github.io/agentmesh-lab/" \
+            --scripted-only \
+            --chrome "${{ steps.chrome.outputs.path }}" \
+            --json > reports/s5_live_https_full.json 2> reports/s5_live_https_full.stderr.txt || true
+
+          node /tmp/agentic-web/conformance/check_site.mjs \
+            "https://f22363712-dotcom.github.io/agentmesh-lab/peers/policy-sentinel/" \
+            --files-only \
+            --json > reports/s5_live_peer.json 2> reports/s5_live_peer.stderr.txt || true
+
+          ls -la reports
+          node -e "
+            const fs = require('fs');
+            for (const [label, file] of [['main', 'reports/s5_live_https_full.json'], ['peer', 'reports/s5_live_peer.json']]) {
+              const r = JSON.parse(fs.readFileSync(file, 'utf8'));
+              const counts = { pass: 0, warn: 0, fail: 0, review: 0, info: 0 };
+              for (const c of r.checks || []) counts[c.status] = (counts[c.status] || 0) + 1;
+              console.log(label, r.result, JSON.stringify(counts), r.summary);
+            }
+          "
+
+      - name: Upload conformance reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-conformance-reports
+          path: reports/
+          if-no-files-found: error
