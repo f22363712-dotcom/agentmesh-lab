@@ -56,10 +56,11 @@ pnpm build
 
 ## Conformance
 
-Evaluated locally against the official Open Agentic Web conformance checker (`check_site.mjs --scripted-only`):
+Evaluated against the official Open Agentic Web conformance checker (`check_site.mjs`):
 
-- **Local build check**: `PASS` — 26 PASS, 1 WARN (`S2` loopback HTTP), 0 FAIL, 0 REVIEW, 1 INFO (`P2` `--scripted-only`)
-- **Live HTTPS check**: Pending first deploy verification.
+- **Live HTTPS main site** (`--scripted-only`, via GitHub Actions public runner): `PASS` — **27 PASS / 0 WARN / 0 FAIL / 0 REVIEW / 1 INFO** (`P2` `--scripted-only`; `S2` HTTPS is `PASS`)
+- **Live HTTPS companion peer** (`peers/policy-sentinel/`, `--files-only`): **22 PASS / 0 WARN / 0 FAIL / 0 REVIEW / 0 INFO** (files meet Stage 1 criteria; page check intentionally skipped because `policy-sentinel` is a static peer sub-site)
+- **Local build check** (`--local-site --scripted-only`): `PASS` — 26 PASS, 1 WARN (`S2` loopback HTTP), 0 FAIL, 0 REVIEW, 1 INFO (`P2` `--scripted-only`)
 
 ## Security Notes
 
