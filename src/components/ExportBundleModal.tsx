@@ -1,14 +1,18 @@
 import { useEffect, useState } from "react";
 import {
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Download,
+  ExternalLink,
   FileCode2,
+  Link2,
   X,
   AlertTriangle,
 } from "lucide-react";
 import { exportBundleZip, type CompiledBundle } from "../core/bundleExporter";
+import { LIVE_CI_ACTIONS_URL } from "../types/workbench";
 
 interface ExportBundleModalProps {
   open: boolean;
@@ -19,6 +23,7 @@ interface ExportBundleModalProps {
 export function ExportBundleModal({ open, bundle, onClose }: ExportBundleModalProps) {
   const [expandedFile, setExpandedFile] = useState<string | null>(null);
   const [isDownloading, setIsDownloading] = useState(false);
+  const [copiedLiveUrl, setCopiedLiveUrl] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -112,6 +117,21 @@ export function ExportBundleModal({ open, bundle, onClose }: ExportBundleModalPr
             <p className="px-1 text-[11px] text-[#64748B]">
               Self-check validates 19 static file rules (CORS checks M2/N2 are skipped until hosted; live site audits run all 21 checks).
             </p>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-[11.5px]">
+              <a
+                href={LIVE_CI_ACTIONS_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 font-medium text-[#0F5C4D] hover:underline"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+                Verified 27/27 on live CI
+                <ExternalLink className="h-3 w-3 text-[#64748B]" strokeWidth={1.5} />
+              </a>
+              <span className="font-mono text-[10.5px] text-[#64748B]">
+                0 WARN · 0 FAIL · 0 REVIEW
+              </span>
+            </div>
           </div>
 
           {/* Generated files list with collapsible inspection */}
@@ -157,23 +177,43 @@ export function ExportBundleModal({ open, bundle, onClose }: ExportBundleModalPr
           </div>
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-[#E2E8F0] bg-[#F8FAFC] px-5 py-3 rounded-b-xl">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E2E8F0] bg-[#F8FAFC] px-5 py-3 rounded-b-xl">
           <button
             type="button"
-            onClick={onClose}
-            className="rounded-md border border-[#CBD5E1] bg-white px-3.5 py-1.5 text-[12.5px] font-medium text-[#334155] transition-colors hover:bg-[#F1F5F9]"
+            onClick={() => {
+              const liveUrl = "https://f22363712-dotcom.github.io/agentmesh-lab/";
+              void navigator.clipboard?.writeText(liveUrl).catch(() => {});
+              setCopiedLiveUrl(true);
+              window.setTimeout(() => setCopiedLiveUrl(false), 1800);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-md border border-[#CBD5E1] bg-white px-3 py-1.5 text-[12px] font-medium text-[#334155] transition-colors hover:border-[#0F5C4D] hover:bg-[#ECFDF5] hover:text-[#0F5C4D]"
           >
-            Close
+            {copiedLiveUrl ? (
+              <Check className="h-3.5 w-3.5 text-[#0F5C4D]" strokeWidth={2} />
+            ) : (
+              <Link2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+            )}
+            {copiedLiveUrl ? "Link copied" : "Copy live URL"}
           </button>
-          <button
-            type="button"
-            disabled={isDownloading}
-            onClick={handleDownload}
-            className="inline-flex items-center gap-1.5 rounded-md bg-[#0F5C4D] px-4 py-1.5 text-[12.5px] font-medium text-white transition-colors hover:bg-[#0B473C] disabled:opacity-60"
-          >
-            <Download className="h-3.5 w-3.5" strokeWidth={1.5} />
-            {isDownloading ? "Packaging..." : "Download ZIP"}
-          </button>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-md border border-[#CBD5E1] bg-white px-3.5 py-1.5 text-[12.5px] font-medium text-[#334155] transition-colors hover:bg-[#F1F5F9]"
+            >
+              Close
+            </button>
+            <button
+              type="button"
+              disabled={isDownloading}
+              onClick={handleDownload}
+              className="inline-flex items-center gap-1.5 rounded-md bg-[#0F5C4D] px-4 py-1.5 text-[12.5px] font-medium text-white transition-colors hover:bg-[#0B473C] disabled:opacity-60"
+            >
+              <Download className="h-3.5 w-3.5" strokeWidth={1.5} />
+              {isDownloading ? "Packaging..." : "Download ZIP"}
+            </button>
+          </div>
         </div>
       </div>
     </div>

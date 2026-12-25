@@ -108,6 +108,11 @@ body,
   height: 9px !important;
   background: #FFFFFF !important;
   border: 1.5px solid #94A3B8 !important;
+  transition: opacity 0.15s ease, border-color 0.15s ease;
+}
+
+.react-flow__node:hover .react-flow__handle {
+  opacity: 1 !important;
 }
 
 .react-flow__handle:hover {

@@ -7,6 +7,42 @@ export type WorkbenchMode = "showcase" | "byok";
 export type InspectorTab = "chat" | "audit" | "traces";
 export type MobilePane = "peers" | "canvas" | "chat" | "audit" | "traces";
 export type CanvasOrientation = "horizontal" | "vertical";
+export type CanvasPresetId = "trio" | "ecosystem" | "bench";
+
+export interface CanvasPresetMeta {
+  readonly id: CanvasPresetId;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly siteCount: number;
+  readonly primaryPeerId: string;
+}
+
+export const CANVAS_PRESETS: readonly CanvasPresetMeta[] = [
+  {
+    id: "trio",
+    label: "Compliance Trio",
+    shortLabel: "Trio",
+    siteCount: 3,
+    primaryPeerId: "agent_customs",
+  },
+  {
+    id: "ecosystem",
+    label: "Ecosystem Mesh",
+    shortLabel: "Ecosystem",
+    siteCount: 4,
+    primaryPeerId: "agent_customs",
+  },
+  {
+    id: "bench",
+    label: "Audit Bench",
+    shortLabel: "Bench",
+    siteCount: 2,
+    primaryPeerId: "shutdown_clerk",
+  },
+];
+
+export const LIVE_CI_ACTIONS_URL =
+  "https://github.com/f22363712-dotcom/agentmesh-lab/actions";
 
 export interface MeshEdgeData extends Record<string, unknown> {
   fullFields?: string;
@@ -21,11 +57,14 @@ export interface AgentNodeData extends Record<string, unknown> {
   description: string;
   status: NodeRunStatus;
   latencyMs?: number | null;
+  auditLatencyMs?: number | null;
   statusNote?: string;
   passCount?: number | null;
   failCount?: number | null;
   removable?: boolean;
   orientation?: CanvasOrientation;
+  hasIncoming?: boolean;
+  hasOutgoing?: boolean;
   slyDataAllowed?: string[];
   onAuditNode?: (nodeId: string) => void;
   onRemoveNode?: (nodeId: string) => void;
@@ -84,81 +123,185 @@ export function getNodePositionForIndex(
   orientation: CanvasOrientation,
 ): { x: number; y: number } {
   if (orientation === "vertical") {
-    return { x: 0, y: idx * 188 };
+    return { x: 0, y: idx * 178 };
   }
   const col = idx % 3;
   const row = Math.floor(idx / 3);
-  return { x: col * 372, y: row * 190 };
+  return { x: col * 356, y: row * 184 };
+}
+
+function makeOrchestratorNode(
+  orientation: CanvasOrientation,
+  position: { x: number; y: number },
+): MeshFlowNode {
+  const isVertical = orientation === "vertical";
+  return {
+    id: "mesh_orchestrator",
+    type: "agentNode",
+    sourcePosition: isVertical ? Position.Bottom : Position.Right,
+    targetPosition: isVertical ? Position.Top : Position.Left,
+    position,
+    data: {
+      label: "AgentMesh Orchestrator",
+      role: "Orchestrator",
+      kind: "agent",
+      origin: "agentmesh-lab",
+      manifestUrl: "./agent-manifest.json",
+      description:
+        "Primary front agent coordinating audits, topology checks, and consent-gated dispatches.",
+      status: "idle",
+      latencyMs: null,
+      auditLatencyMs: null,
+      removable: false,
+      orientation,
+      slyDataAllowed: ["selected_peer_id", "last_audit_summary", "active_node_count"],
+    },
+  };
+}
+
+function makePeerNode(
+  peerId: string,
+  orientation: CanvasOrientation,
+  position: { x: number; y: number },
+  options?: { role?: "Auditor" | "Peer"; removable?: boolean; slyDataAllowed?: string[] },
+): MeshFlowNode {
+  const peer =
+    peerId === COMPANION_POLICY_SENTINEL.id
+      ? COMPANION_POLICY_SENTINEL
+      : (VERIFIED_PEERS.find((p) => p.id === peerId) ?? COMPANION_POLICY_SENTINEL);
+  const isVertical = orientation === "vertical";
+  const isCompanion = peer.category === "companion";
+  return {
+    id: peer.id,
+    type: "agentNode",
+    sourcePosition: isVertical ? Position.Bottom : Position.Right,
+    targetPosition: isVertical ? Position.Top : Position.Left,
+    position,
+    data: {
+      label: peer.name,
+      role: options?.role ?? (isCompanion ? "Auditor" : "Peer"),
+      kind: "peer",
+      origin: isCompanion ? "local companion" : extractHostname(peer.baseUrl),
+      manifestUrl: peer.manifestUrl,
+      description: peer.description,
+      status: "idle",
+      latencyMs: null,
+      auditLatencyMs: null,
+      removable: options?.removable ?? !isCompanion,
+      orientation,
+      slyDataAllowed: options?.slyDataAllowed ?? ["manifest_verdict", "risk_flags"],
+    },
+  };
+}
+
+export function buildPresetGraph(
+  presetId: CanvasPresetId,
+  orientation: CanvasOrientation = "horizontal",
+): { nodes: MeshFlowNode[]; edges: MeshFlowEdge[] } {
+  const isVertical = orientation === "vertical";
+
+  if (presetId === "ecosystem") {
+    const nodes: MeshFlowNode[] = [
+      makeOrchestratorNode(
+        orientation,
+        isVertical ? { x: 0, y: 0 } : { x: 0, y: 152 },
+      ),
+      makePeerNode(
+        "policy_sentinel",
+        orientation,
+        isVertical ? { x: 0, y: 178 } : { x: 384, y: 0 },
+        { role: "Auditor", removable: false, slyDataAllowed: ["last_audit_summary", "risk_flags"] },
+      ),
+      makePeerNode(
+        "agent_customs",
+        orientation,
+        isVertical ? { x: 0, y: 356 } : { x: 384, y: 152 },
+        { role: "Peer", removable: true, slyDataAllowed: ["manifest_verdict", "risk_flags"] },
+      ),
+      makePeerNode(
+        "nanda_seal_verifier",
+        orientation,
+        isVertical ? { x: 0, y: 534 } : { x: 384, y: 304 },
+        { role: "Peer", removable: true, slyDataAllowed: ["manifest_verdict", "trust_seal"] },
+      ),
+    ];
+    const edges: MeshFlowEdge[] = [
+      {
+        id: "e-orch-sentinel",
+        source: "mesh_orchestrator",
+        target: "policy_sentinel",
+        type: "labeledMesh",
+        label: "audit summary",
+        data: { fullFields: "sly_data allowlist: last_audit_summary, selected_peer_id" },
+        style: { stroke: "#64748B", strokeWidth: 1.5 },
+      },
+      {
+        id: "e-orch-customs",
+        source: "mesh_orchestrator",
+        target: "agent_customs",
+        type: "labeledMesh",
+        label: "manifest check",
+        data: { fullFields: "sly_data allowlist: risk_flags, manifest_verdict" },
+        style: { stroke: "#64748B", strokeWidth: 1.5 },
+      },
+      {
+        id: "e-orch-nandaseal",
+        source: "mesh_orchestrator",
+        target: "nanda_seal_verifier",
+        type: "labeledMesh",
+        label: "trust seal",
+        data: { fullFields: "sly_data allowlist: manifest_verdict, trust_seal" },
+        style: { stroke: "#64748B", strokeWidth: 1.5 },
+      },
+    ];
+    return { nodes, edges };
+  }
+
+  if (presetId === "bench") {
+    const nodes: MeshFlowNode[] = [
+      makeOrchestratorNode(orientation, { x: 0, y: 0 }),
+      makePeerNode(
+        "shutdown_clerk",
+        orientation,
+        isVertical ? { x: 0, y: 178 } : { x: 396, y: 0 },
+        { role: "Peer", removable: false, slyDataAllowed: ["manifest_verdict", "risk_flags"] },
+      ),
+    ];
+    const edges: MeshFlowEdge[] = [
+      {
+        id: "e-orch-shutdown",
+        source: "mesh_orchestrator",
+        target: "shutdown_clerk",
+        type: "labeledMesh",
+        label: "manifest bench",
+        data: { fullFields: "sly_data allowlist: manifest_verdict, risk_flags" },
+        style: { stroke: "#64748B", strokeWidth: 1.5 },
+      },
+    ];
+    return { nodes, edges };
+  }
+
+  // Default: Compliance Trio
+  const nodes: MeshFlowNode[] = [
+    makeOrchestratorNode(orientation, getNodePositionForIndex(0, orientation)),
+    makePeerNode("policy_sentinel", orientation, getNodePositionForIndex(1, orientation), {
+      role: "Auditor",
+      removable: false,
+      slyDataAllowed: ["last_audit_summary", "risk_flags"],
+    }),
+    makePeerNode("agent_customs", orientation, getNodePositionForIndex(2, orientation), {
+      role: "Peer",
+      removable: true,
+      slyDataAllowed: ["manifest_verdict", "risk_flags"],
+    }),
+  ];
+  return { nodes, edges: createInitialEdges() };
 }
 
 export function createInitialNodes(
   orientation: CanvasOrientation = "horizontal",
 ): MeshFlowNode[] {
-  const customs = VERIFIED_PEERS.find((p) => p.id === "agent_customs")!;
-  const isVertical = orientation === "vertical";
-  const handleProps = {
-    sourcePosition: isVertical ? Position.Bottom : Position.Right,
-    targetPosition: isVertical ? Position.Top : Position.Left,
-  };
-  return [
-    {
-      id: "mesh_orchestrator",
-      type: "agentNode",
-      ...handleProps,
-      position: getNodePositionForIndex(0, orientation),
-      data: {
-        label: "AgentMesh Orchestrator",
-        role: "Orchestrator",
-        kind: "agent",
-        origin: "agentmesh-lab",
-        manifestUrl: "./agent-manifest.json",
-        description: "Primary front agent coordinating audits, topology checks, and consent-gated dispatches.",
-        status: "idle",
-        latencyMs: null,
-        removable: false,
-        orientation,
-        slyDataAllowed: ["selected_peer_id", "last_audit_summary", "active_node_count"],
-      },
-    },
-    {
-      id: "policy_sentinel",
-      type: "agentNode",
-      ...handleProps,
-      position: getNodePositionForIndex(1, orientation),
-      data: {
-        label: COMPANION_POLICY_SENTINEL.name,
-        role: "Auditor",
-        kind: "peer",
-        origin: "local companion",
-        manifestUrl: COMPANION_POLICY_SENTINEL.manifestUrl,
-        description: COMPANION_POLICY_SENTINEL.description,
-        status: "idle",
-        latencyMs: null,
-        removable: false,
-        orientation,
-        slyDataAllowed: ["last_audit_summary", "risk_flags"],
-      },
-    },
-    {
-      id: "agent_customs",
-      type: "agentNode",
-      ...handleProps,
-      position: getNodePositionForIndex(2, orientation),
-      data: {
-        label: customs.name,
-        role: "Peer",
-        kind: "peer",
-        origin: extractHostname(customs.baseUrl),
-        manifestUrl: customs.manifestUrl,
-        description: customs.description,
-        status: "idle",
-        latencyMs: null,
-        removable: true,
-        orientation,
-        slyDataAllowed: ["manifest_verdict", "risk_flags"],
-      },
-    },
-  ];
+  return buildPresetGraph("trio", orientation).nodes;
 }
 
 export function createInitialEdges(): MeshFlowEdge[] {
@@ -168,7 +311,7 @@ export function createInitialEdges(): MeshFlowEdge[] {
       source: "mesh_orchestrator",
       target: "policy_sentinel",
       type: "labeledMesh",
-      label: "audit summary",
+      label: "summary",
       data: {
         fullFields: "sly_data allowlist: last_audit_summary, selected_peer_id",
       },
@@ -179,7 +322,7 @@ export function createInitialEdges(): MeshFlowEdge[] {
       source: "policy_sentinel",
       target: "agent_customs",
       type: "labeledMesh",
-      label: "manifest check",
+      label: "check",
       data: {
         fullFields: "sly_data allowlist: risk_flags, manifest_verdict",
       },

@@ -169,4 +169,23 @@ describe("manifestAuditor", () => {
     });
     expect(report.checks.find((c) => c.code === "F1")?.status).toBe("FAIL");
   });
+
+  it("marks M1/L1/N1 as SKIP with plain-English reason when SSRF guard blocks before fetch", async () => {
+    let fetchCalled = false;
+    const mockFetch: typeof fetch = async () => {
+      fetchCalled = true;
+      throw new Error("Should not fetch blocked private IP");
+    };
+    const report = await auditSiteUrl("http://10.0.0.1/", {
+      allowLoopback: false,
+      fetchImpl: mockFetch,
+    });
+    expect(fetchCalled).toBe(false);
+    expect(report.checks.find((c) => c.code === "S1")?.status).toBe("FAIL");
+    for (const code of ["M1", "L1", "N1"]) {
+      const check = report.checks.find((c) => c.code === code);
+      expect(check?.status).toBe("SKIP");
+      expect(check?.summary).toBe("Skipped: blocked by HTTPS/private-address guard");
+    }
+  });
 });

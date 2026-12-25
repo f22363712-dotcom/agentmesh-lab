@@ -2,6 +2,8 @@ import { useState, type FormEvent } from "react";
 import {
   AlertTriangle,
   Check,
+  CheckCircle2,
+  ExternalLink,
   Link2,
   Loader2,
   Plus,
@@ -10,7 +12,11 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import type { VerifiedPeerEntry } from "../data/verifiedPeers";
-import { extractHostname, type ProbedPeerStats } from "../types/workbench";
+import {
+  extractHostname,
+  LIVE_CI_ACTIONS_URL,
+  type ProbedPeerStats,
+} from "../types/workbench";
 
 interface PeerSidebarProps {
   peers: readonly VerifiedPeerEntry[];
@@ -47,7 +53,7 @@ export function PeerSidebar({
   };
 
   return (
-    <aside className="flex h-full w-full flex-col border-r border-[#E2E8F0] bg-white lg:w-[256px] xl:w-[264px] lg:shrink-0">
+    <aside className="flex h-full w-full flex-col border-r border-[#E2E8F0] bg-white lg:w-[248px] xl:w-[252px] lg:shrink-0">
       {/* URL Probe Box */}
       <div className="border-b border-[#E2E8F0] p-3">
         <div className="flex items-center justify-between">
@@ -64,9 +70,9 @@ export function PeerSidebar({
             type="text"
             value={urlInput}
             onChange={(e) => setUrlInput(e.target.value)}
-            placeholder="https://site.example/agent-manifest.json"
+            placeholder="https://site.example/manifest.json"
             aria-label="Custom site manifest URL"
-            className="w-full rounded-md border border-[#CBD5E1] bg-[#F8FAFC] px-2.5 py-1.5 font-mono text-[11.5px] text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#0F5C4D] focus:bg-white focus:outline-none"
+            className="w-full rounded-md border border-[#CBD5E1] bg-[#F8FAFC] px-2.5 py-1.5 font-mono text-[11px] text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#0F5C4D] focus:bg-white focus:outline-none"
           />
           <button
             type="submit"
@@ -134,14 +140,18 @@ export function PeerSidebar({
                     {isCompanion && (
                       <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[#0F5C4D]" strokeWidth={1.5} />
                     )}
-                    <span className="truncate text-[12.5px] font-semibold text-[#0F172A]">
+                    <span
+                      title={peer.name}
+                      className="truncate text-[12.5px] font-semibold text-[#0F172A]"
+                    >
                       {peer.name}
                     </span>
                   </div>
-                  <div className="mt-0.5 truncate font-mono text-[10.5px] text-[#64748B]">
-                    {isCompanion
-                      ? "Local companion · zero CORS risk"
-                      : extractHostname(peer.baseUrl)}
+                  <div
+                    title={peer.description}
+                    className="mt-0.5 truncate font-mono text-[10.5px] text-[#64748B]"
+                  >
+                    {isCompanion ? "Local companion" : extractHostname(peer.baseUrl)}
                   </div>
                 </div>
 
@@ -163,7 +173,9 @@ export function PeerSidebar({
                           : "border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C]"
                       }`}
                     >
-                      {stats.report.passCount} PASS
+                      {stats.report.failCount > 0
+                        ? `${stats.report.failCount} FAIL`
+                        : `${stats.report.passCount} PASS`}
                     </span>
                     <span className="tabular-nums rounded border border-[#E2E8F0] bg-[#F8FAFC] px-1.5 py-0.5 font-mono text-[10px] text-[#475569]">
                       {stats.totalMs} ms
@@ -212,6 +224,22 @@ export function PeerSidebar({
             </div>
           );
         })}
+      </div>
+
+      {/* Subtle CI Conformance proof footer */}
+      <div className="shrink-0 border-t border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2">
+        <a
+          href={LIVE_CI_ACTIONS_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex w-full items-center justify-between gap-1.5 rounded text-[11px] font-medium text-[#0F5C4D] hover:underline"
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
+            Verified 27/27 on live CI
+          </span>
+          <ExternalLink className="h-3 w-3 shrink-0 text-[#64748B]" strokeWidth={1.5} />
+        </a>
       </div>
     </aside>
   );

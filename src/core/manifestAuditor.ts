@@ -50,6 +50,7 @@ export interface LocalAuditOptions {
   readonly manifestMs?: number | null;
   readonly networkMs?: number | null;
   readonly linksMs?: number | null;
+  readonly preflightBlockedReason?: string;
 }
 
 export interface RemoteAuditOptions {
@@ -338,6 +339,46 @@ export function auditLocalManifestAndNetwork(
   });
 
   // M1 — Manifest JSON object
+  if (!isPlainObject(manifest) && options.preflightBlockedReason) {
+    const blockedMsg = "Skipped: blocked by HTTPS/private-address guard";
+    checks.push(
+      {
+        code: "M1",
+        id: "manifest.read",
+        spec: "§3.3",
+        status: "SKIP",
+        summary: blockedMsg,
+        evidence: options.preflightBlockedReason,
+      },
+      {
+        code: "L1",
+        id: "links.read",
+        spec: "§3.3",
+        status: "SKIP",
+        summary: blockedMsg,
+        evidence: options.preflightBlockedReason,
+      },
+      {
+        code: "N1",
+        id: "network.read",
+        spec: "§3.3",
+        status: "SKIP",
+        summary: blockedMsg,
+        evidence: options.preflightBlockedReason,
+      },
+    );
+    return buildReport(target, checks, {
+      manifestMs: null,
+      networkMs: null,
+      linksMs: null,
+      manifestCors: null,
+      networkCors: null,
+      agentCount: 0,
+      reachableAgentCount: 0,
+      toolCount: 0,
+    });
+  }
+
   const manifestValid = isPlainObject(manifest);
   checks.push({
     code: "M1",
@@ -979,6 +1020,7 @@ export async function auditSiteUrl(
     return auditLocalManifestAndNetwork(null, null, {
       targetUrl: rawUrl,
       allowLoopback,
+      preflightBlockedReason: urlCheck.reason ?? "Blocked by HTTPS/private-address guard.",
     });
   }
 

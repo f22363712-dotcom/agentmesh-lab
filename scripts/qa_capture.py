@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""End-to-end Playwright QA capture script for AgentMesh Lab (Stage S3)."""
+"""End-to-end Playwright QA capture script for AgentMesh Lab (supports local dist/ or live --url)."""
 
 from __future__ import annotations
 
+import argparse
 import functools
 import http.server
 import json
-import os
 import socket
 import socketserver
 import threading
@@ -18,7 +18,6 @@ from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parent.parent
 DIST_DIR = ROOT / "dist"
-OUT_DIR = ROOT / "qa_screenshots" / "round2"
 CHROME_PATH = Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe")
 
 
@@ -29,7 +28,6 @@ class CorsStaticHandler(http.server.SimpleHTTPRequestHandler):
         super().end_headers()
 
     def log_message(self, format: str, *args: Any) -> None:
-        # Quiet HTTP server logs
         pass
 
 
@@ -49,13 +47,41 @@ def start_server(directory: Path) -> tuple[socketserver.TCPServer, int, threadin
     return httpd, port, thread
 
 
-def main() -> int:
-    if not DIST_DIR.exists():
-        raise FileNotFoundError(f"dist directory missing at {DIST_DIR}. Run pnpm build first.")
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Capture AgentMesh Lab QA screenshots.")
+    parser.add_argument(
+        "--url",
+        default="",
+        help="Live HTTPS URL to capture instead of serving local dist/.",
+    )
+    parser.add_argument(
+        "--out",
+        default="",
+        help="Output directory for PNG screenshots and qa_report.json.",
+    )
+    return parser.parse_args()
 
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    httpd, port, _thread = start_server(DIST_DIR)
-    base_url = f"http://127.0.0.1:{port}/"
+
+def main() -> int:
+    args = parse_args()
+    is_live = bool(args.url.strip())
+    out_dir = (
+        Path(args.out)
+        if args.out.strip()
+        else (ROOT / "qa_screenshots" / ("live_final" if is_live else "round3"))
+    )
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    httpd: socketserver.TCPServer | None = None
+    if is_live:
+        base_url = args.url.strip()
+        if not base_url.endswith("/"):
+            base_url += "/"
+    else:
+        if not DIST_DIR.exists():
+            raise FileNotFoundError(f"dist directory missing at {DIST_DIR}. Run pnpm build first.")
+        httpd, port, _thread = start_server(DIST_DIR)
+        base_url = f"http://127.0.0.1:{port}/"
 
     console_errors: list[str] = []
     console_warnings: list[str] = []
@@ -65,7 +91,7 @@ def main() -> int:
     screenshots: list[dict[str, Any]] = []
 
     def record_shot(page: Any, name: str) -> None:
-        path = OUT_DIR / name
+        path = out_dir / name
         page.screenshot(path=str(path), full_page=False)
         size = path.stat().st_size if path.exists() else 0
         screenshots.append({"name": name, "path": str(path), "bytes": size})
@@ -89,7 +115,9 @@ def main() -> int:
                 def on_console(msg: Any) -> None:
                     text = msg.text
                     if msg.type == "error":
-                        if probe_error_phase and ("10.0.0.1" in text or "Failed to load resource" in text):
+                        if probe_error_phase and (
+                            "10.0.0.1" in text or "Failed to load resource" in text
+                        ):
                             return
                         console_errors.append(text)
                     elif msg.type == "warning":
@@ -98,7 +126,7 @@ def main() -> int:
                 page.on("console", on_console)
                 page.on("pageerror", lambda err: page_errors.append(str(err)))
 
-                page.goto(base_url, wait_until="networkidle", timeout=30000)
+                page.goto(base_url, wait_until="networkidle", timeout=45000)
                 page.wait_for_timeout(900)
 
                 # Verify conformance marks & zero overflow on desktop
@@ -113,6 +141,24 @@ def main() -> int:
                 checks["state_hook_present"] = page.evaluate(
                     "Boolean(globalThis.__AGENTMESH_STATE__ && Array.isArray(globalThis.__AGENTMESH_STATE__.nodes))"
                 )
+                checks["end_run_absent_when_idle"] = (
+                    page.get_by_role("button", name="End run").count() == 0
+                )
+
+                # Check React Flow nodes fit cleanly inside canvas container
+                checks["canvas_nodes_fit"] = page.evaluate(
+                    """() => {
+                      const canvas = document.querySelector('.react-flow');
+                      if (!canvas) return { ok: false, reason: 'no canvas' };
+                      const cr = canvas.getBoundingClientRect();
+                      const nodes = [...document.querySelectorAll('.react-flow__node')];
+                      const clipped = nodes.filter(n => {
+                        const r = n.getBoundingClientRect();
+                        return r.left < cr.left - 2 || r.right > cr.right + 2 || r.top < cr.top - 2 || r.bottom > cr.bottom + 2;
+                      }).map(n => n.dataset.id);
+                      return { ok: clipped.length === 0, count: nodes.length, clipped };
+                    }"""
+                )
 
                 # 1. Desktop initial
                 record_shot(page, "01_desktop_initial.png")
@@ -120,7 +166,7 @@ def main() -> int:
                 # 2. Click Run Pipeline -> HITL Consent Modal
                 page.get_by_role("button", name="Run Pipeline").click()
                 dialog = page.locator('[role="dialog"]')
-                dialog.wait_for(state="visible", timeout=15000)
+                dialog.wait_for(state="visible", timeout=20000)
                 page.wait_for_timeout(300)
                 checks["consent_modal_title"] = dialog.locator("#consent-modal-title").inner_text()
                 record_shot(page, "02_desktop_consent_modal.png")
@@ -128,26 +174,33 @@ def main() -> int:
                 # 3. Approve & Dispatch -> pipeline completes
                 dialog.get_by_role("button", name="Approve & Dispatch").click()
                 dialog.wait_for(state="hidden", timeout=8000)
-                page.wait_for_timeout(600)
+                page.wait_for_timeout(700)
+                canvas_text = page.locator(".react-flow").inner_text()
+                sidebar_text = page.locator("aside").first.inner_text()
+                checks["audit_badge_synced_canvas"] = "pass" in canvas_text.lower()
+                checks["audit_badge_synced_sidebar"] = "PASS" in sidebar_text
                 record_shot(page, "03_desktop_pipeline_done.png")
 
                 # 4. Real live audit of Policy Sentinel companion peer
                 sentinel_card = page.locator("aside").first
                 sentinel_card.get_by_role("button", name="Inspect", exact=True).first.click()
-                page.wait_for_selector("text=PASS", timeout=12000)
+                page.wait_for_selector("text=PASS", timeout=15000)
                 page.wait_for_timeout(500)
                 record_shot(page, "04_desktop_audit_tab.png")
 
                 # 5. Run a 2nd pipeline, deny via Escape key to exercise cancel path, then open Traces & Diff
                 page.get_by_role("button", name="Run Pipeline").click()
-                dialog.wait_for(state="visible", timeout=15000)
+                dialog.wait_for(state="visible", timeout=20000)
                 page.wait_for_timeout(200)
                 page.keyboard.press("Escape")
                 dialog.wait_for(state="hidden", timeout=8000)
-                page.wait_for_timeout(450)
+                page.wait_for_timeout(500)
                 page.get_by_role("button", name="Traces & Diff").click()
                 page.wait_for_selector("text=Pipeline Steps (5)", timeout=8000)
                 page.wait_for_timeout(400)
+                traces_text = page.locator("aside").last.inner_text()
+                checks["traces_unified_denied_label"] = "denied" in traces_text.lower()
+                checks["traces_kpi_changed_text"] = "changed" in traces_text.lower()
                 record_shot(page, "05_desktop_traces_diff.png")
 
                 # 6. Probe invalid/private URL http://10.0.0.1/ -> clean error + recovery CTA
@@ -155,21 +208,56 @@ def main() -> int:
                 url_input = page.get_by_label("Custom site manifest URL")
                 url_input.fill("http://10.0.0.1/")
                 page.get_by_role("button", name="Inspect & Add").click()
-                page.wait_for_selector('[role="alert"]', timeout=8000)
+                page.wait_for_selector('[role="alert"]', timeout=10000)
                 page.wait_for_timeout(350)
                 checks["probe_error_alert_visible"] = page.locator('[role="alert"]').is_visible()
+                page.get_by_role("button", name="Audit & Latency").click()
+                page.wait_for_timeout(300)
+                audit_text = page.locator("aside").last.inner_text()
+                checks["ssrf_skip_reason_clear"] = (
+                    "Skipped: blocked by HTTPS/private-address guard" in audit_text
+                )
                 probe_error_phase = False
                 record_shot(page, "06_desktop_probe_error.png")
 
-                # 7. Export Spec modal showing 0 FAIL self-check
+                # 7. Export Spec modal showing 0 FAIL self-check + Verified 27/27 badge
                 page.get_by_role("button", name="Export Spec").click()
                 export_dialog = page.locator('[role="dialog"]')
                 export_dialog.wait_for(state="visible", timeout=8000)
                 page.wait_for_timeout(300)
-                checks["export_zero_fail"] = "0 FAIL" in export_dialog.inner_text()
+                export_text = export_dialog.inner_text()
+                checks["export_zero_fail"] = "0 FAIL" in export_text
+                checks["export_live_ci_badge"] = "Verified 27/27" in export_text
                 record_shot(page, "07_desktop_export_modal.png")
                 export_dialog.get_by_role("button", name="Close").first.click()
                 export_dialog.wait_for(state="hidden", timeout=5000)
+
+                # 10. Ecosystem Mesh 4-site preset cleanly laid out & probed
+                preset_group = page.get_by_role("group", name="Canvas topology presets")
+                preset_group.locator("button").nth(1).click()
+                page.wait_for_timeout(600)
+                # Inspect NandaSeal Trust Studio (4th node / peer) so ecosystem shot showcases live stats
+                nandaseal_btn = page.locator(".react-flow__node", has_text="NandaSeal").get_by_role(
+                    "button", name="Audit"
+                )
+                if nandaseal_btn.count() > 0:
+                    nandaseal_btn.click()
+                    page.wait_for_timeout(2400)
+                checks["ecosystem_node_count"] = page.locator(".react-flow__node").count()
+                checks["ecosystem_nodes_fit"] = page.evaluate(
+                    """() => {
+                      const canvas = document.querySelector('.react-flow');
+                      if (!canvas) return { ok: false };
+                      const cr = canvas.getBoundingClientRect();
+                      const nodes = [...document.querySelectorAll('.react-flow__node')];
+                      const clipped = nodes.filter(n => {
+                        const r = n.getBoundingClientRect();
+                        return r.left < cr.left - 2 || r.right > cr.right + 2 || r.top < cr.top - 2 || r.bottom > cr.bottom + 2;
+                      }).map(n => n.dataset.id);
+                      return { ok: clipped.length === 0, count: nodes.length, clipped };
+                    }"""
+                )
+                record_shot(page, "10_desktop_ecosystem_preset.png")
 
                 context.close()
 
@@ -187,7 +275,7 @@ def main() -> int:
                 )
                 mpage.on("pageerror", lambda err: page_errors.append(f"[mobile] {err}"))
 
-                mpage.goto(base_url, wait_until="networkidle", timeout=30000)
+                mpage.goto(base_url, wait_until="networkidle", timeout=45000)
                 mpage.wait_for_timeout(700)
                 checks["mobile_overflow_x"] = mpage.evaluate(
                     "document.documentElement.scrollWidth > document.documentElement.clientWidth"
@@ -207,20 +295,22 @@ def main() -> int:
             finally:
                 browser.close()
     finally:
-        httpd.shutdown()
-        httpd.server_close()
+        if httpd is not None:
+            httpd.shutdown()
+            httpd.server_close()
 
     report = {
         "capturedAt": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "baseUrl": base_url,
+        "live": is_live,
         "screenshots": screenshots,
         "checks": checks,
         "consoleErrors": console_errors,
         "consoleWarnings": console_warnings,
         "pageErrors": page_errors,
-        "ok": len(console_errors) == 0 and len(page_errors) == 0 and len(screenshots) == 9,
+        "ok": len(console_errors) == 0 and len(page_errors) == 0 and len(screenshots) == 10,
     }
-    report_path = OUT_DIR / "qa_report.json"
+    report_path = out_dir / "qa_report.json"
     report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(f"Saved report to {report_path}")
     print(json.dumps(checks, indent=2))

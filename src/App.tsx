@@ -38,14 +38,15 @@ import {
   type ChatMessage,
 } from "./runtime/agentRuntime";
 import {
+  buildPresetGraph,
   BYOK_STORAGE_KEY,
-  createInitialEdges,
-  createInitialNodes,
+  CANVAS_PRESETS,
   extractHostname,
   getNodePositionForIndex,
   resolveAbsoluteManifestUrl,
   totalAuditLatencyMs,
   type CanvasOrientation,
+  type CanvasPresetId,
   type ChatTranscriptItem,
   type InspectorTab,
   type MeshFlowEdge,
@@ -94,21 +95,38 @@ function detectCanvasOrientation(): CanvasOrientation {
   return window.innerWidth < 768 ? "vertical" : "horizontal";
 }
 
+function detectInitialPreset(): CanvasPresetId {
+  if (typeof window === "undefined") return "trio";
+  try {
+    const param = new URLSearchParams(window.location.search).get("preset");
+    if (param === "trio" || param === "ecosystem" || param === "bench") return param;
+  } catch {
+    // ignore URL parse error
+  }
+  return "trio";
+}
+
 export function App() {
   const initialByok = useMemo(() => loadByokConfig(), []);
+  const initialOrientation = useMemo(() => detectCanvasOrientation(), []);
+  const initialPreset = useMemo(() => detectInitialPreset(), []);
+  const initialGraph = useMemo(
+    () => buildPresetGraph(initialPreset, initialOrientation),
+    [initialOrientation, initialPreset],
+  );
+
   const [mode, setMode] = useState<WorkbenchMode>(initialByok.apiKey ? "byok" : "showcase");
   const [providerId, setProviderId] = useState<string>(initialByok.providerId);
   const [savedApiKey, setSavedApiKey] = useState<string>(initialByok.apiKey);
   const [activeTab, setActiveTab] = useState<InspectorTab>("chat");
   const [mobilePane, setMobilePane] = useState<MobilePane>("canvas");
 
-  const [orientation, setOrientation] = useState<CanvasOrientation>(() => detectCanvasOrientation());
+  const [orientation, setOrientation] = useState<CanvasOrientation>(initialOrientation);
+  const [canvasPreset, setCanvasPreset] = useState<CanvasPresetId>(initialPreset);
   const [layoutVersion, setLayoutVersion] = useState(0);
 
-  const [nodes, setNodes, onNodesChange] = useNodesState<MeshFlowNode>(
-    createInitialNodes(detectCanvasOrientation()),
-  );
-  const [edges, setEdges, onEdgesChange] = useEdgesState<MeshFlowEdge>(createInitialEdges());
+  const [nodes, setNodes, onNodesChange] = useNodesState<MeshFlowNode>(initialGraph.nodes);
+  const [edges, setEdges, onEdgesChange] = useEdgesState<MeshFlowEdge>(initialGraph.edges);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
 
   const [peers, setPeers] = useState<VerifiedPeerEntry[]>([...VERIFIED_PEERS]);
@@ -118,6 +136,7 @@ export function App() {
   const [probeError, setProbeError] = useState<string | null>(null);
 
   const [auditReport, setAuditReport] = useState<AuditReport | null>(null);
+  const [auditPeerId, setAuditPeerId] = useState<string>(COMPANION_POLICY_SENTINEL.id);
   const [auditSiteName, setAuditSiteName] = useState<string>("Policy Sentinel");
   const [auditSiteUrlStr, setAuditSiteUrlStr] = useState<string>(
     COMPANION_POLICY_SENTINEL.manifestUrl,
@@ -240,6 +259,7 @@ export function App() {
       setIsAuditing(true);
       setProbingId(peerId);
       setProbeError(null);
+      setAuditPeerId(peerId);
       setAuditSiteName(siteName);
       setAuditSiteUrlStr(manifestUrl);
 
@@ -269,7 +289,7 @@ export function App() {
           [peerId]: { report, totalMs },
         }));
 
-        // Reflect pass count & latency onto canvas node if present
+        // Sync audit badges & separate auditLatencyMs without overwriting pipeline latencyMs
         setNodes((prev) =>
           prev.map((n) =>
             n.id === peerId
@@ -277,7 +297,7 @@ export function App() {
                   ...n,
                   data: {
                     ...n.data,
-                    latencyMs: totalMs,
+                    auditLatencyMs: totalMs,
                     passCount: report.passCount,
                     failCount: report.failCount,
                   },
@@ -399,7 +419,8 @@ export function App() {
               manifestUrl: peer.manifestUrl,
               description: peer.description,
               status: "idle",
-              latencyMs: stats?.totalMs ?? null,
+              latencyMs: null,
+              auditLatencyMs: stats?.totalMs ?? null,
               passCount: stats?.report.passCount ?? null,
               failCount: stats?.report.failCount ?? null,
               removable: peer.category !== "companion",
@@ -451,19 +472,21 @@ export function App() {
     [nodes, runAuditForTarget],
   );
 
-  // Hydrate node action callbacks without mutating topology
-  const hydratedNodes = useMemo(
-    () =>
-      nodes.map((node) => ({
-        ...node,
-        data: {
-          ...node.data,
-          onAuditNode: handleAuditNode,
-          onRemoveNode: handleRemoveNode,
-        },
-      })),
-    [handleAuditNode, handleRemoveNode, nodes],
-  );
+  // Hydrate node action callbacks & active handle visibility without mutating topology
+  const hydratedNodes = useMemo(() => {
+    const incomingIds = new Set(edges.map((e) => e.target));
+    const outgoingIds = new Set(edges.map((e) => e.source));
+    return nodes.map((node) => ({
+      ...node,
+      data: {
+        ...node.data,
+        hasIncoming: incomingIds.has(node.id),
+        hasOutgoing: outgoingIds.has(node.id),
+        onAuditNode: handleAuditNode,
+        onRemoveNode: handleRemoveNode,
+      },
+    }));
+  }, [edges, handleAuditNode, handleRemoveNode, nodes]);
 
   // Probe custom URL handler
   const handleProbeCustomUrl = useCallback(
@@ -519,12 +542,34 @@ export function App() {
     [setEdges],
   );
 
+  const applyPresetGraph = useCallback(
+    (presetId: CanvasPresetId) => {
+      const next = buildPresetGraph(presetId, orientation);
+      const hydrated = next.nodes.map((n) => {
+        const stats = probedStats[n.id];
+        if (!stats) return n;
+        return {
+          ...n,
+          data: {
+            ...n.data,
+            auditLatencyMs: stats.totalMs,
+            passCount: stats.report.passCount,
+            failCount: stats.report.failCount,
+          },
+        };
+      });
+      setCanvasPreset(presetId);
+      setNodes(hydrated);
+      setEdges(next.edges);
+      setSelectedNodeId(null);
+      setLayoutVersion((v) => v + 1);
+    },
+    [orientation, probedStats, setEdges, setNodes],
+  );
+
   const handleResetLayout = useCallback(() => {
-    setNodes(createInitialNodes(orientation));
-    setEdges(createInitialEdges());
-    setSelectedNodeId(null);
-    setLayoutVersion((v) => v + 1);
-  }, [orientation, setEdges, setNodes]);
+    applyPresetGraph(canvasPreset);
+  }, [canvasPreset, applyPresetGraph]);
 
   const appendMessage = useCallback((item: Omit<ChatTranscriptItem, "id" | "timestamp">) => {
     setMessages((prev) => [
@@ -594,6 +639,7 @@ export function App() {
   useEffect(() => {
     const g = globalThis as Record<string, unknown>;
     g.__AGENTMESH_STATE__ = {
+      activePreset: canvasPreset,
       nodes: nodes.map((n) => ({
         id: n.id,
         label: n.data.label,
@@ -609,7 +655,7 @@ export function App() {
       recordDispatch,
       getAuditReport: () => auditReport,
     };
-  }, [auditReport, edges, nodes, recordDispatch, traces]);
+  }, [auditReport, canvasPreset, edges, nodes, recordDispatch, traces]);
 
   // Build live tool definitions for BYOK mode
   const buildByokTools = useCallback((): AgentToolDef[] => {
@@ -779,16 +825,19 @@ export function App() {
 
       appendMessage({ role: "user", mode: "showcase", text: promptText });
 
-      // Reset statuses cleanly before run
+      // Reset run statuses cleanly before run (preserve previously synced audit badges)
       setNodes((prev) =>
         prev.map((n) => ({
           ...n,
-          data: { ...n.data, status: "idle", latencyMs: null, failCount: null },
+          data: { ...n.data, status: "idle", latencyMs: null },
         })),
       );
 
       const tStart = performance.now();
-      const targetPeer = VERIFIED_PEERS.find((p) => p.id === "agent_customs")!;
+      const presetMeta = CANVAS_PRESETS.find((p) => p.id === canvasPreset) ?? CANVAS_PRESETS[0];
+      const targetPeer =
+        VERIFIED_PEERS.find((p) => p.id === presetMeta.primaryPeerId) ??
+        VERIFIED_PEERS.find((p) => p.id === "agent_customs")!;
 
       try {
         const snapshot = await runShowcasePipeline({
@@ -796,7 +845,7 @@ export function App() {
           consentGate: consentGateRef.current!,
           targetPeerUrl: targetPeer.manifestUrl,
           candidatePayload: {
-            selected_peer_id: "agent_customs",
+            selected_peer_id: targetPeer.id,
             last_audit_summary: "MVP Profile 0.3 conformance check ready",
             active_node_count: nodes.length,
             internal_draft_note: "Private workbench draft note (stripped)",
@@ -807,20 +856,57 @@ export function App() {
             "last_audit_summary",
             "active_node_count",
           ],
+          onAuditReport: (peerUrl, report, totalMs) => {
+            const matchedPeer = VERIFIED_PEERS.find((p) => p.manifestUrl === peerUrl);
+            const peerKey = matchedPeer?.id ?? targetPeer.id;
+            setProbedStats((prev) => ({
+              ...prev,
+              [peerKey]: { report, totalMs },
+            }));
+            setNodes((prev) =>
+              prev.map((n) =>
+                n.id === peerKey
+                  ? {
+                      ...n,
+                      data: {
+                        ...n.data,
+                        passCount: report.passCount,
+                        failCount: report.failCount,
+                        auditLatencyMs: totalMs,
+                      },
+                    }
+                  : n,
+              ),
+            );
+          },
           onNodeStatus: (nodeId, status, note) => {
             const elapsed = Math.max(1, Math.round(performance.now() - tStart));
             if (nodeId === "policy_sentinel") {
-              updateNodeStatus("policy_sentinel", status, note, status === "done" || status === "cancelled" ? elapsed : undefined);
+              updateNodeStatus(
+                "policy_sentinel",
+                status,
+                note,
+                status === "done" || status === "cancelled" ? elapsed : undefined,
+              );
             } else if (nodeId === "spec_auditor") {
-              updateNodeStatus("agent_customs", status, note, status === "done" ? elapsed : undefined);
+              updateNodeStatus(targetPeer.id, status, note, status === "done" ? elapsed : undefined);
               updateNodeStatus("mesh_orchestrator", status, note, undefined);
-            } else if (nodeId === "mesh_orchestrator" || nodeId === "composer_planner" || nodeId === "regression_analyst") {
-              updateNodeStatus("mesh_orchestrator", status, note, status === "done" ? elapsed : undefined);
+            } else if (
+              nodeId === "mesh_orchestrator" ||
+              nodeId === "composer_planner" ||
+              nodeId === "regression_analyst"
+            ) {
+              updateNodeStatus(
+                "mesh_orchestrator",
+                status,
+                note,
+                status === "done" ? elapsed : undefined,
+              );
             }
           },
         });
 
-        // Update exact node latencies from trace
+        // Update exact node latencies from trace (keeping auditLatencyMs distinct)
         const orchTrace = snapshot.nodeTraces.find((t) => t.nodeId === "mesh_orchestrator");
         const audTrace = snapshot.nodeTraces.find((t) => t.nodeId === "spec_auditor");
         const sentTrace = snapshot.nodeTraces.find((t) => t.nodeId === "policy_sentinel");
@@ -830,9 +916,12 @@ export function App() {
         setNodes((prev) =>
           prev.map((n) => {
             if (n.id === "mesh_orchestrator" && orchTrace) {
-              return { ...n, data: { ...n.data, status: orchTrace.status, latencyMs: orchTrace.latencyMs } };
+              return {
+                ...n,
+                data: { ...n.data, status: orchTrace.status, latencyMs: orchTrace.latencyMs },
+              };
             }
-            if (n.id === "agent_customs" && audTrace) {
+            if (n.id === targetPeer.id && audTrace) {
               return {
                 ...n,
                 data: {
@@ -844,7 +933,10 @@ export function App() {
               };
             }
             if (n.id === "policy_sentinel" && sentTrace) {
-              return { ...n, data: { ...n.data, status: sentTrace.status, latencyMs: sentTrace.latencyMs } };
+              return {
+                ...n,
+                data: { ...n.data, status: sentTrace.status, latencyMs: sentTrace.latencyMs },
+              };
             }
             return n;
           }),
@@ -876,6 +968,7 @@ export function App() {
     },
     [
       appendMessage,
+      canvasPreset,
       handleUsePolicySentinel,
       isRunning,
       nodes.length,
@@ -1030,8 +1123,14 @@ export function App() {
   );
 
   const handleRunPipeline = useCallback(() => {
-    void executeShowcaseRun("Audit Agent Customs and request Policy Sentinel compliance screening.");
-  }, [executeShowcaseRun]);
+    const presetMeta = CANVAS_PRESETS.find((p) => p.id === canvasPreset) ?? CANVAS_PRESETS[0];
+    const targetPeer =
+      VERIFIED_PEERS.find((p) => p.id === presetMeta.primaryPeerId) ??
+      VERIFIED_PEERS.find((p) => p.id === "agent_customs")!;
+    void executeShowcaseRun(
+      `Audit ${targetPeer.name} and request Policy Sentinel compliance screening.`,
+    );
+  }, [canvasPreset, executeShowcaseRun]);
 
   const handleStopPipeline = useCallback(() => {
     runAbortRef.current?.abort();
@@ -1127,7 +1226,7 @@ export function App() {
         <div
           className={`${
             mobilePane === "peers" ? "flex w-full" : "hidden"
-          } lg:flex lg:w-[256px] xl:w-[264px] lg:shrink-0 h-full min-h-0`}
+          } lg:flex lg:w-[248px] xl:w-[252px] lg:shrink-0 h-full min-h-0`}
         >
           <PeerSidebar
             peers={peers}
@@ -1156,6 +1255,8 @@ export function App() {
             edges={edges}
             orientation={orientation}
             layoutVersion={layoutVersion}
+            activePreset={canvasPreset}
+            onSelectPreset={applyPresetGraph}
             onNodesChange={onNodesChange}
             onEdgesChange={onEdgesChange}
             onConnect={handleConnect}
@@ -1174,7 +1275,7 @@ export function App() {
             mobilePane === "chat" || mobilePane === "audit" || mobilePane === "traces"
               ? "flex w-full"
               : "hidden"
-          } lg:flex lg:w-[376px] xl:w-[392px] lg:shrink-0 h-full min-h-0 flex-col border-l border-[#E2E8F0] bg-white`}
+          } lg:flex lg:w-[364px] xl:w-[376px] lg:shrink-0 h-full min-h-0 flex-col border-l border-[#E2E8F0] bg-white`}
         >
           {/* Desktop tab bar */}
           <div className="hidden lg:flex shrink-0 border-b border-[#E2E8F0] bg-[#F8FAFC] px-2 pt-2 gap-1">
@@ -1220,7 +1321,7 @@ export function App() {
                 isAuditing={isAuditing}
                 onRerunAudit={() =>
                   void runAuditForTarget(
-                    selectedNodeId ?? COMPANION_POLICY_SENTINEL.id,
+                    auditPeerId,
                     auditSiteName,
                     auditSiteUrlStr,
                     { switchTab: true },

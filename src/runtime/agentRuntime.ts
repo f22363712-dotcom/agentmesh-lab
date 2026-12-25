@@ -7,7 +7,7 @@
  */
 
 import type { ConsentGate } from "../core/consentGate";
-import { auditSiteUrl } from "../core/manifestAuditor";
+import { auditSiteUrl, type AuditReport } from "../core/manifestAuditor";
 import { maskSecretsInText, scrubObjectSecrets } from "../core/secretGuard";
 import type { NodeRunStatus, NodeTrace, RunSnapshot, ToolTrace } from "../core/traceDiff";
 import { COMPANION_POLICY_SENTINEL, VERIFIED_PEERS } from "../data/verifiedPeers";
@@ -73,6 +73,7 @@ export interface ShowcasePipelineOptions {
   readonly prompt: string;
   readonly consentGate: ConsentGate;
   readonly onNodeStatus?: NodeTelemetryCallback;
+  readonly onAuditReport?: (peerUrl: string, report: AuditReport, totalMs: number) => void;
   readonly fetchImpl?: typeof fetch;
   readonly targetPeerUrl?: string;
   readonly candidatePayload?: Record<string, unknown>;
@@ -145,6 +146,12 @@ export async function runShowcasePipeline(options: ShowcasePipelineOptions): Pro
     });
     manifestMs = report.metrics.manifestMs ?? 0;
     auditFailCount = report.failCount;
+    const totalAuditMs = Math.round(
+      (report.metrics.manifestMs ?? 0) +
+        (report.metrics.linksMs ?? 0) +
+        (report.metrics.networkMs ?? 0),
+    );
+    options.onAuditReport?.(targetUrl, report, totalAuditMs);
     auditSummary = `Verdict ${report.verdict}: ${report.passCount} PASS / ${report.warnCount} WARN / ${report.failCount} FAIL (manifest ${manifestMs}ms)`;
   } catch (err) {
     auditToolStatus = "error";
@@ -231,7 +238,7 @@ export async function runShowcasePipeline(options: ShowcasePipelineOptions): Pro
   const peerApproved = decision === "approved";
   const peerOutput = peerApproved
     ? `Policy Sentinel approved: riskLevel=low (${allowedFields.length} allowed field(s) screened).`
-    : "The user declined the cross-site dispatch to Policy Sentinel. Nothing was sent.";
+    : "The user denied the cross-site dispatch to Policy Sentinel. Nothing was sent.";
 
   nodeTraces.push({
     nodeId: "policy_sentinel",
@@ -262,7 +269,7 @@ export async function runShowcasePipeline(options: ShowcasePipelineOptions): Pro
   const regLatency = Math.max(1, Math.round(nowMs() - regStart));
   const totalDurationMs = Math.max(1, Math.round(nowMs() - runStart));
   const finalOutput = [
-    `Showcase run completed (${peerApproved ? "approved" : "peer dispatch declined"}).`,
+    `Showcase run completed (${peerApproved ? "approved" : "peer dispatch denied"}).`,
     `- Audit: ${auditSummary}`,
     `- Peer: ${peerOutput}`,
     `- Total runtime: ${totalDurationMs}ms`,

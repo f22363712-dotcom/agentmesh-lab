@@ -49,7 +49,7 @@ export function AgentNodeCard({ id, data, selected }: NodeProps<MeshFlowNode>) {
         };
       case "cancelled":
         return {
-          label: "Declined",
+          label: "Denied",
           cls: "bg-[#FFFBEB] text-[#B45309] border-[#FDE68A]",
           icon: <AlertTriangle className="h-3 w-3" strokeWidth={1.5} />,
         };
@@ -64,6 +64,21 @@ export function AgentNodeCard({ id, data, selected }: NodeProps<MeshFlowNode>) {
 
   const hasAuditFail = typeof data.failCount === "number" && data.failCount > 0;
   const isVertical = data.orientation === "vertical";
+  const hasRunLatency = typeof data.latencyMs === "number";
+  const hasAuditLatency = typeof data.auditLatencyMs === "number";
+  const displayLatencyMs = hasRunLatency
+    ? data.latencyMs
+    : hasAuditLatency
+      ? data.auditLatencyMs
+      : null;
+  const latencyTooltip =
+    hasRunLatency && hasAuditLatency
+      ? `Run: ${data.latencyMs} ms · Audit: ${data.auditLatencyMs} ms`
+      : hasRunLatency
+        ? `Run: ${data.latencyMs} ms`
+        : hasAuditLatency
+          ? `Audit: ${data.auditLatencyMs} ms`
+          : undefined;
 
   const borderClass = selected
     ? "border-[#0F5C4D] ring-2 ring-[#0F5C4D]/15"
@@ -77,27 +92,34 @@ export function AgentNodeCard({ id, data, selected }: NodeProps<MeshFlowNode>) {
 
   return (
     <div
-      className={`w-[258px] rounded-lg border bg-white shadow-xs transition-all ${borderClass} ${
+      className={`w-[268px] rounded-lg border bg-white shadow-xs transition-all ${borderClass} ${
         isRunning ? "agentmesh-node-running" : ""
       }`}
     >
-      <Handle type="target" position={isVertical ? Position.Top : Position.Left} />
+      <Handle
+        type="target"
+        position={isVertical ? Position.Top : Position.Left}
+        style={data.hasIncoming === false ? { opacity: 0 } : undefined}
+      />
 
-      <div className="p-3">
+      <div className="p-3.5">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
             <div
               title={data.label}
-              className="truncate text-[12.5px] font-semibold leading-tight text-[#0F172A]"
+              className="truncate text-[13px] font-semibold leading-tight text-[#0F172A]"
             >
               {data.label}
             </div>
-            <div className="mt-0.5 truncate font-mono text-[10.5px] text-[#64748B]">
+            <div
+              title={data.manifestUrl}
+              className="mt-0.5 truncate font-mono text-[11px] text-[#64748B]"
+            >
               {data.origin}
             </div>
           </div>
           <span
-            className={`shrink-0 rounded border px-1.5 py-0.5 text-[9.5px] font-medium leading-none ${
+            className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-medium leading-none ${
               ROLE_STYLES[data.role] ?? ROLE_STYLES.Peer
             }`}
           >
@@ -107,15 +129,18 @@ export function AgentNodeCard({ id, data, selected }: NodeProps<MeshFlowNode>) {
 
         <div className="mt-2.5 flex items-center justify-between gap-2">
           <span
-            className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10.5px] font-medium leading-none ${statusMeta.cls}`}
+            className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium leading-none ${statusMeta.cls}`}
           >
             {statusMeta.icon}
             {statusMeta.label}
           </span>
 
-          {typeof data.latencyMs === "number" && (
-            <span className="tabular-nums font-mono text-[10.5px] font-medium text-[#334155]">
-              {data.latencyMs} ms
+          {displayLatencyMs !== null && (
+            <span
+              title={latencyTooltip}
+              className="tabular-nums font-mono text-[11px] font-medium text-[#334155]"
+            >
+              {hasRunLatency ? `${displayLatencyMs} ms` : `audit ${displayLatencyMs} ms`}
             </span>
           )}
         </div>
@@ -162,7 +187,11 @@ export function AgentNodeCard({ id, data, selected }: NodeProps<MeshFlowNode>) {
         </div>
       </div>
 
-      <Handle type="source" position={isVertical ? Position.Bottom : Position.Right} />
+      <Handle
+        type="source"
+        position={isVertical ? Position.Bottom : Position.Right}
+        style={data.hasOutgoing === false ? { opacity: 0 } : undefined}
+      />
     </div>
   );
 }

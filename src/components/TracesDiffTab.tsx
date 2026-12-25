@@ -34,6 +34,11 @@ function formatCompactRunLabel(snapshot: RunSnapshot, runNumber: number): string
   return clock ? `Run #${runNumber} · ${clock} · ${dur}` : `Run #${runNumber} · ${dur}`;
 }
 
+function formatStepStatus(status: string): string {
+  if (status === "cancelled") return "denied";
+  return status;
+}
+
 export function TracesDiffTab({
   traces,
   runAId,
@@ -128,8 +133,8 @@ export function TracesDiffTab({
         <div className="relative flex-1 min-h-0">
         <div className="h-full overflow-y-auto p-3 pb-7 space-y-3">
           {/* KPI summary strip */}
-          <div className="grid grid-cols-3 gap-2">
-            <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-2.5">
+          <div className="grid grid-cols-[1fr_0.92fr_1.28fr] gap-2">
+            <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-2">
               <div className="text-[10px] font-semibold uppercase tracking-wide text-[#64748B]">
                 Duration Δ
               </div>
@@ -143,7 +148,7 @@ export function TracesDiffTab({
               </div>
             </div>
 
-            <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-2.5">
+            <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-2">
               <div className="text-[10px] font-semibold uppercase tracking-wide text-[#64748B]">
                 Steps changed
               </div>
@@ -152,12 +157,17 @@ export function TracesDiffTab({
               </div>
             </div>
 
-            <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-2.5">
+            <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-2">
               <div className="text-[10px] font-semibold uppercase tracking-wide text-[#64748B]">
                 Consent Δ
               </div>
               <div className="mt-1 tabular-nums font-mono text-[13px] font-semibold text-[#0F172A]">
-                {changedConsentCount} / {diff.consentDiffs.length}
+                {changedConsentCount} changed
+              </div>
+              <div className="mt-0.5 font-mono text-[9.5px] leading-tight text-[#64748B] whitespace-nowrap">
+                {diff.consentDiffs.length > 0
+                  ? `${diff.consentDiffs[0].decisionA} → ${diff.consentDiffs[0].decisionB}`
+                  : "no gate triggered"}
               </div>
             </div>
           </div>
@@ -188,10 +198,10 @@ export function TracesDiffTab({
                     </div>
                     <div className="mt-1 flex items-center justify-between text-[10.5px] text-[#475569]">
                       <span className="inline-flex items-center gap-1 font-mono">
-                        <span>{nd.statusA}</span>
+                        <span>{formatStepStatus(nd.statusA)}</span>
                         <ArrowRight className="h-3 w-3 text-[#94A3B8]" strokeWidth={1.5} />
                         <span className={nd.statusChanged ? "font-semibold text-[#0F5C4D]" : ""}>
-                          {nd.statusB}
+                          {formatStepStatus(nd.statusB)}
                         </span>
                       </span>
                       <span className="tabular-nums font-mono text-[#64748B]">

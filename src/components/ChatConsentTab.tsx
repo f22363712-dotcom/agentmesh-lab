@@ -52,7 +52,7 @@ export function ChatConsentTab({
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (e.key === "Enter" && (!e.shiftKey || e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       submitMessage();
     }
@@ -135,7 +135,7 @@ export function ChatConsentTab({
                       : tc.status === "succeeded"
                         ? "OK"
                         : tc.status === "cancelled"
-                          ? "DECLINED"
+                          ? "DENIED"
                           : "ERR";
                     return (
                       <div
@@ -182,6 +182,15 @@ export function ChatConsentTab({
                               <span className="font-semibold text-[#334155]">result:</span>{" "}
                               {tc.resultSummary}
                             </div>
+                            {tc.status === "cancelled" && (
+                              <div className="font-sans text-[10px] text-[#64748B]">
+                                Note: tool wire JSON returns{" "}
+                                <code className="font-mono text-[#334155]">
+                                  {`{"status":"cancelled"}`}
+                                </code>{" "}
+                                per MVP Profile 0.3.
+                              </div>
+                            )}
                           </div>
                         )}
                       </div>
@@ -302,7 +311,7 @@ export function ChatConsentTab({
           </button>
         </div>
         <div className="mt-1.5 flex items-center justify-between text-[10.5px] text-[#64748B]">
-          <span>Enter to send · Shift+Enter newline</span>
+          <span>Enter or Ctrl/⌘+Enter · Shift+Enter newline</span>
           <span className="font-mono">6 live tools</span>
         </div>
       </div>
