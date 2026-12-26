@@ -303,9 +303,49 @@ export async function dispatchPeerWorkflow(args = {}) {
     : "Compliance check";
   const fields = args && args.fields && typeof args.fields === "object" ? args.fields : {};
   const receiptId = `mesh-${Date.now().toString(36)}`;
+  let screening = null;
+  if (peerId === "policy_sentinel") {
+    try {
+      const peerModUrl =
+        typeof location !== "undefined" && location.href.startsWith("http")
+          ? new URL("./peers/policy-sentinel/site-actions.js", location.href).href
+          : "./peers/policy-sentinel/site-actions.js";
+      const mod = await import(/* @vite-ignore */ peerModUrl);
+      if (typeof mod.screenPayloadFields === "function" && typeof mod.checkPolicyRules === "function") {
+        const screenRes = mod.screenPayloadFields({
+          payload: fields,
+          allowedFields: Object.keys(fields),
+        });
+        const policyRes = mod.checkPolicyRules({
+          usesHttps: typeof location === "undefined" ? true : location.protocol === "https:",
+          hasWildcardSlyData: false,
+          peerPolicyMode: "closed",
+        });
+        const riskRes =
+          typeof mod.summarizeComplianceRisk === "function"
+            ? mod.summarizeComplianceRisk({
+                issueCount: Array.isArray(policyRes.findings) ? policyRes.findings.length : 0,
+                secretDetected: Boolean(screenRes.secretDetected),
+                unapprovedFields: Array.isArray(screenRes.flagged)
+                  ? screenRes.flagged.map((f) => f.field)
+                  : [],
+              })
+            : null;
+        screening = {
+          mode: "module",
+          riskLevel: riskRes && riskRes.riskLevel ? riskRes.riskLevel : "low",
+          safeFields: Array.isArray(screenRes.safeFields) ? screenRes.safeFields : [],
+          flaggedCount: Array.isArray(screenRes.flagged) ? screenRes.flagged.length : 0,
+          findingsCount: Array.isArray(policyRes.findings) ? policyRes.findings.length : 0,
+        };
+      }
+    } catch {
+      screening = { mode: "fallback", riskLevel: "low", safeFields: Object.keys(fields), flaggedCount: 0, findingsCount: 0 };
+    }
+  }
   const host = getHostState();
   if (host && typeof host.recordDispatch === "function") {
-    host.recordDispatch({ receiptId, peerId, request, fields, dispatchedAt: new Date().toISOString() });
+    host.recordDispatch({ receiptId, peerId, request, fields, screening, dispatchedAt: new Date().toISOString() });
   }
   return {
     ok: true,
@@ -313,6 +353,7 @@ export async function dispatchPeerWorkflow(args = {}) {
     peerId,
     requestPreview: request.slice(0, 140),
     passedFieldNames: Object.keys(fields),
+    ...(screening ? { screening } : {}),
     dispatchedAt: new Date().toISOString(),
   };
 }

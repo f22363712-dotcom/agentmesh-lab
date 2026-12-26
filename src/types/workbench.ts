@@ -331,6 +331,10 @@ export function createInitialEdges(): MeshFlowEdge[] {
   ];
 }
 
+export function formatMs(ms: number): string {
+  return `${Math.round(ms).toLocaleString("en-US")} ms`;
+}
+
 export function totalAuditLatencyMs(report: AuditReport): number {
   return Math.round(
     (report.metrics.manifestMs ?? 0) +

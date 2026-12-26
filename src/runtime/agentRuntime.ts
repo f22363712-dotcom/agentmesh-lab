@@ -29,6 +29,13 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     keyPrefixHint: "otk_...",
   },
   {
+    id: "deepseek",
+    label: "DeepSeek",
+    baseUrl: "https://api.deepseek.com/v1",
+    defaultModel: "deepseek-chat",
+    keyPrefixHint: "sk-...",
+  },
+  {
     id: "openai",
     label: "OpenAI",
     baseUrl: "https://api.openai.com/v1",
@@ -69,13 +76,55 @@ export interface AgentToolDef {
 
 export type NodeTelemetryCallback = (nodeId: string, status: NodeRunStatus, note?: string) => void;
 
+export interface CanvasNodeInput {
+  readonly id: string;
+  readonly label: string;
+  readonly kind: "agent" | "peer" | "action";
+  readonly manifestUrl: string;
+}
+
+export interface CanvasEdgeInput {
+  readonly source: string;
+  readonly target: string;
+}
+
+export interface PolicySentinelInvocationResult {
+  readonly mode: "bridge" | "module" | "fallback";
+  readonly ok: boolean;
+  readonly riskLevel: "low" | "medium" | "high";
+  readonly findingsCount: number;
+  readonly flaggedFields: string[];
+  readonly safeFields: string[];
+  readonly secretDetected: boolean;
+  readonly recommendation: string;
+  readonly latencyMs: number;
+}
+
+export interface PolicySentinelInvokeOptions {
+  readonly payload: Record<string, unknown>;
+  readonly allowedFields: readonly string[];
+  readonly bridgeUrl?: string;
+  readonly moduleUrl?: string;
+  readonly timeoutMs?: number;
+  readonly usesHttps?: boolean;
+  readonly peerPolicyMode?: string;
+}
+
 export interface ShowcasePipelineOptions {
   readonly prompt: string;
   readonly consentGate: ConsentGate;
   readonly onNodeStatus?: NodeTelemetryCallback;
-  readonly onAuditReport?: (peerUrl: string, report: AuditReport, totalMs: number) => void;
+  readonly onAuditReport?: (peerUrl: string, report: AuditReport, totalMs: number, peerId?: string) => void;
   readonly fetchImpl?: typeof fetch;
   readonly targetPeerUrl?: string;
+  readonly canvasNodes?: readonly CanvasNodeInput[];
+  readonly canvasEdges?: readonly CanvasEdgeInput[];
+  readonly peerInvoker?: (args: {
+    payload: Record<string, unknown>;
+    allowedFields: readonly string[];
+    peerId: string;
+    peerManifestUrl: string;
+  }) => Promise<PolicySentinelInvocationResult>;
   readonly candidatePayload?: Record<string, unknown>;
   readonly allowedFields?: readonly string[];
   readonly label?: string;
@@ -94,12 +143,345 @@ function makeRunId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
+const BRIDGE_PROTOCOL = "agentmesh-action-bridge/v1";
+const DEFAULT_SENTINEL_BRIDGE_URL = "./peers/policy-sentinel/bridge/action-bridge.html";
+const DEFAULT_SENTINEL_MODULE_URL = "./peers/policy-sentinel/site-actions.js";
+
 /**
- * Zero-key deterministic showcase pipeline:
+ * Normalize an OpenAI-compatible provider base URL.
+ * - Strips trailing slashes
+ * - Appends `/v1` when hostname is `api.deepseek.com` and pathname is empty or `/`
+ * - Leaves custom endpoints and `api.otari.ai/api/v1` unchanged
+ */
+export function normalizeProviderBaseUrl(rawUrl: string): string {
+  const clean = rawUrl.trim().replace(/\/+$/, "");
+  if (!clean) return clean;
+  try {
+    const parsed = new URL(clean);
+    if (
+      parsed.hostname.toLowerCase() === "api.deepseek.com" &&
+      (parsed.pathname === "" || parsed.pathname === "/")
+    ) {
+      parsed.pathname = "/v1";
+      return parsed.href.replace(/\/+$/, "");
+    }
+    return clean;
+  } catch {
+    return clean;
+  }
+}
+
+function resolveHttpAssetUrl(rawUrl: string): string | null {
+  if (/^https?:\/\//i.test(rawUrl)) return rawUrl;
+  if (typeof window !== "undefined" && window.location?.href?.startsWith("http")) {
+    try {
+      return new URL(rawUrl, window.location.href).href;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function buildFilteredPayload(
+  payload: Record<string, unknown>,
+  allowedFields: readonly string[],
+): Record<string, unknown> {
+  const allowSet = new Set(allowedFields);
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(payload)) {
+    if (allowSet.size === 0 || allowSet.has(k)) {
+      out[k] = v;
+    }
+  }
+  return scrubObjectSecrets(out);
+}
+
+function parseSentinelResults(
+  mode: "bridge" | "module" | "fallback",
+  screenRes: Record<string, unknown> | null,
+  policyRes: Record<string, unknown> | null,
+  riskRes: Record<string, unknown> | null,
+  latencyMs: number,
+): PolicySentinelInvocationResult {
+  const findings = Array.isArray(policyRes?.findings) ? policyRes.findings : [];
+  const flaggedRaw = Array.isArray(screenRes?.flagged) ? screenRes.flagged : [];
+  const flaggedFields = flaggedRaw
+    .map((item) =>
+      item && typeof item === "object" && typeof (item as Record<string, unknown>).field === "string"
+        ? String((item as Record<string, unknown>).field)
+        : "",
+    )
+    .filter(Boolean);
+  const safeFields = Array.isArray(screenRes?.safeFields)
+    ? screenRes.safeFields.filter((f): f is string => typeof f === "string")
+    : [];
+  const rawRisk = typeof riskRes?.riskLevel === "string" ? riskRes.riskLevel : "low";
+  const riskLevel: "low" | "medium" | "high" =
+    rawRisk === "high" || rawRisk === "medium" ? rawRisk : "low";
+  const secretDetected = Boolean(riskRes?.secretDetected ?? screenRes?.secretDetected);
+  const recommendation =
+    typeof riskRes?.recommendation === "string"
+      ? riskRes.recommendation
+      : "Payload and policy checks completed.";
+  return {
+    mode,
+    ok: true,
+    riskLevel,
+    findingsCount: findings.length,
+    flaggedFields,
+    safeFields,
+    secretDetected,
+    recommendation,
+    latencyMs: Math.max(1, Math.round(latencyMs)),
+  };
+}
+
+function callBridgeAction(
+  iframe: HTMLIFrameElement,
+  action: string,
+  args: Record<string, unknown>,
+  timeoutMs: number,
+): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    const channel = new MessageChannel();
+    const id = `call-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const timer = setTimeout(() => {
+      channel.port1.close();
+      reject(new Error(`Bridge call timed out: ${action}`));
+    }, timeoutMs);
+
+    channel.port1.onmessage = (event) => {
+      const msg = event.data as Record<string, unknown> | undefined;
+      if (!msg || msg.protocol !== BRIDGE_PROTOCOL || msg.id !== id) return;
+      clearTimeout(timer);
+      channel.port1.close();
+      if (msg.ok === false) {
+        reject(new Error(typeof msg.error === "string" ? msg.error : "Bridge action failed"));
+        return;
+      }
+      resolve((msg.result ?? {}) as Record<string, unknown>);
+    };
+
+    const win = iframe.contentWindow;
+    if (!win) {
+      clearTimeout(timer);
+      channel.port1.close();
+      reject(new Error("Bridge iframe window unavailable"));
+      return;
+    }
+    win.postMessage(
+      { protocol: BRIDGE_PROTOCOL, type: "call", id, action, args },
+      "*",
+      [channel.port2],
+    );
+  });
+}
+
+async function invokePolicySentinelViaBridge(
+  bridgeUrl: string,
+  args: {
+    payload: Record<string, unknown>;
+    allowedFields: readonly string[];
+    usesHttps: boolean;
+    peerPolicyMode: string;
+    timeoutMs: number;
+  },
+): Promise<PolicySentinelInvocationResult> {
+  const start = nowMs();
+  const iframe = document.createElement("iframe");
+  iframe.src = bridgeUrl;
+  iframe.setAttribute("sandbox", "allow-scripts allow-same-origin");
+  iframe.setAttribute("aria-hidden", "true");
+  iframe.setAttribute("data-agentmesh-bridge", "policy-sentinel");
+  iframe.style.display = "none";
+
+  let onReady: ((event: MessageEvent) => void) | null = null;
+  let readyTimer: ReturnType<typeof setTimeout> | null = null;
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      readyTimer = setTimeout(() => {
+        reject(new Error("Policy Sentinel bridge ready timeout"));
+      }, args.timeoutMs);
+      onReady = (event: MessageEvent) => {
+        const msg = event.data as Record<string, unknown> | undefined;
+        if (
+          msg &&
+          msg.protocol === BRIDGE_PROTOCOL &&
+          msg.type === "ready" &&
+          event.source === iframe.contentWindow
+        ) {
+          if (readyTimer) clearTimeout(readyTimer);
+          resolve();
+        }
+      };
+      window.addEventListener("message", onReady);
+      document.body.appendChild(iframe);
+    });
+
+    const screenRes = await callBridgeAction(
+      iframe,
+      "screen_payload_fields",
+      { payload: args.payload, allowedFields: [...args.allowedFields] },
+      args.timeoutMs,
+    );
+    const policyRes = await callBridgeAction(
+      iframe,
+      "check_policy_rules",
+      {
+        usesHttps: args.usesHttps,
+        hasWildcardSlyData: false,
+        peerPolicyMode: args.peerPolicyMode,
+      },
+      args.timeoutMs,
+    );
+    const flaggedArr = Array.isArray(screenRes.flagged) ? screenRes.flagged : [];
+    const unapprovedFields = flaggedArr
+      .map((f) =>
+        f && typeof f === "object" && typeof (f as Record<string, unknown>).field === "string"
+          ? String((f as Record<string, unknown>).field)
+          : "",
+      )
+      .filter(Boolean);
+    const riskRes = await callBridgeAction(
+      iframe,
+      "summarize_compliance_risk",
+      {
+        issueCount: Array.isArray(policyRes.findings) ? policyRes.findings.length : 0,
+        secretDetected: Boolean(screenRes.secretDetected),
+        unapprovedFields,
+      },
+      args.timeoutMs,
+    );
+    return parseSentinelResults("bridge", screenRes, policyRes, riskRes, nowMs() - start);
+  } finally {
+    if (readyTimer) clearTimeout(readyTimer);
+    if (onReady) window.removeEventListener("message", onReady);
+    iframe.remove();
+  }
+}
+
+/**
+ * Invoke Policy Sentinel peer over the real static bridge iframe (`MessageChannel`),
+ * falling back to dynamic ES module import (`./peers/policy-sentinel/site-actions.js`),
+ * and finally deterministic local screening only when DOM/module loading is unavailable
+ * (e.g. headless Node unit tests).
+ */
+export async function invokePolicySentinelPeer(
+  options: PolicySentinelInvokeOptions,
+): Promise<PolicySentinelInvocationResult> {
+  const start = nowMs();
+  const timeoutMs = options.timeoutMs ?? 2500;
+  const usesHttps =
+    options.usesHttps ??
+    (typeof window !== "undefined" && window.location?.protocol
+      ? window.location.protocol === "https:"
+      : true);
+  const peerPolicyMode = options.peerPolicyMode ?? "closed";
+
+  // 1) Real browser iframe + MessageChannel bridge
+  if (
+    typeof window !== "undefined" &&
+    typeof document !== "undefined" &&
+    typeof MessageChannel !== "undefined"
+  ) {
+    const resolvedBridge = resolveHttpAssetUrl(options.bridgeUrl ?? DEFAULT_SENTINEL_BRIDGE_URL);
+    if (resolvedBridge) {
+      try {
+        return await invokePolicySentinelViaBridge(resolvedBridge, {
+          payload: options.payload,
+          allowedFields: options.allowedFields,
+          usesHttps,
+          peerPolicyMode,
+          timeoutMs,
+        });
+      } catch {
+        // Fall through to dynamic module import
+      }
+    }
+  }
+
+  // 2) Direct static ES module invocation
+  const resolvedModule = resolveHttpAssetUrl(options.moduleUrl ?? DEFAULT_SENTINEL_MODULE_URL);
+  if (resolvedModule) {
+    try {
+      const mod = (await import(/* @vite-ignore */ resolvedModule)) as {
+        screenPayloadFields?: (a: Record<string, unknown>) => Record<string, unknown>;
+        checkPolicyRules?: (a: Record<string, unknown>) => Record<string, unknown>;
+        summarizeComplianceRisk?: (a: Record<string, unknown>) => Record<string, unknown>;
+      };
+      if (
+        typeof mod.screenPayloadFields === "function" &&
+        typeof mod.checkPolicyRules === "function" &&
+        typeof mod.summarizeComplianceRisk === "function"
+      ) {
+        const screenRes = mod.screenPayloadFields({
+          payload: options.payload,
+          allowedFields: [...options.allowedFields],
+        });
+        const policyRes = mod.checkPolicyRules({
+          usesHttps,
+          hasWildcardSlyData: false,
+          peerPolicyMode,
+        });
+        const flaggedArr = Array.isArray(screenRes.flagged) ? screenRes.flagged : [];
+        const unapprovedFields = flaggedArr
+          .map((f) =>
+            f && typeof f === "object" && typeof (f as Record<string, unknown>).field === "string"
+              ? String((f as Record<string, unknown>).field)
+              : "",
+          )
+          .filter(Boolean);
+        const riskRes = mod.summarizeComplianceRisk({
+          issueCount: Array.isArray(policyRes.findings) ? policyRes.findings.length : 0,
+          secretDetected: Boolean(screenRes.secretDetected),
+          unapprovedFields,
+        });
+        return parseSentinelResults("module", screenRes, policyRes, riskRes, nowMs() - start);
+      }
+    } catch {
+      // Fall through to deterministic fallback
+    }
+  }
+
+  // 3) Deterministic fallback (headless Node / offline)
+  const allowSet = new Set(options.allowedFields);
+  const safeFields: string[] = [];
+  const flaggedFields: string[] = [];
+  for (const key of Object.keys(options.payload)) {
+    if (allowSet.size > 0 && !allowSet.has(key)) {
+      flaggedFields.push(key);
+    } else {
+      safeFields.push(key);
+    }
+  }
+  const findingsCount = usesHttps ? 0 : 1;
+  const riskLevel: "low" | "medium" | "high" =
+    flaggedFields.length > 0 || findingsCount > 0 ? "medium" : "low";
+  return {
+    mode: "fallback",
+    ok: true,
+    riskLevel,
+    findingsCount,
+    flaggedFields,
+    safeFields,
+    secretDetected: false,
+    recommendation:
+      riskLevel === "low"
+        ? "Payload and policy checks look clean (local fallback)."
+        : "Review flagged fields or policy items before dispatching (local fallback).",
+    latencyMs: Math.max(1, Math.round(nowMs() - start)),
+  };
+}
+
+/**
+ * Dynamic canvas-driven showcase pipeline:
  * 1. mesh_orchestrator plans the run
- * 2. spec_auditor actually fetches the target manifest (graceful fallback on CORS/offline)
- * 3. composer_planner prepares a scrubbed payload
- * 4. policy_sentinel peer dispatch pauses at ConsentGate for user approval/denial
+ * 2. spec_auditor actually fetches every peer manifest currently on the canvas
+ * 3. composer_planner prepares a scrubbed payload & records exact site/link counts
+ * 4. dispatch target pauses at ConsentGate; when approved, invokes Policy Sentinel
+ *    over its real static bridge/module (or dispatches scrubbed allowlist to the first peer)
  * 5. regression_analyst summarizes latency and verdict
  */
 export async function runShowcasePipeline(options: ShowcasePipelineOptions): Promise<RunSnapshot> {
@@ -110,10 +492,32 @@ export async function runShowcasePipeline(options: ShowcasePipelineOptions): Pro
   const nodeTraces: NodeTrace[] = [];
   const startLedgerLen = options.consentGate.getAuditLedger().length;
 
-  const targetUrl =
+  const fallbackTargetUrl =
     options.targetPeerUrl ??
     VERIFIED_PEERS.find((p) => p.category === "community")?.manifestUrl ??
     "https://montbaga.github.io/agent-customs/agent-manifest.json";
+
+  const hasCanvas = Array.isArray(options.canvasNodes) && options.canvasNodes.length > 0;
+  const canvasNodes: readonly CanvasNodeInput[] = hasCanvas ? options.canvasNodes! : [];
+  const canvasEdges: readonly CanvasEdgeInput[] = options.canvasEdges ?? [];
+
+  const peerNodes: CanvasNodeInput[] = hasCanvas
+    ? canvasNodes.filter((n) => n.id !== "mesh_orchestrator" && n.kind === "peer")
+    : [
+        {
+          id:
+            VERIFIED_PEERS.find((p) => p.manifestUrl === fallbackTargetUrl)?.id ??
+            "agent_customs",
+          label:
+            VERIFIED_PEERS.find((p) => p.manifestUrl === fallbackTargetUrl)?.name ??
+            "Agent Customs",
+          kind: "peer",
+          manifestUrl: fallbackTargetUrl,
+        },
+      ];
+
+  const effectiveSiteCount = hasCanvas ? canvasNodes.length : peerNodes.length + 1;
+  const effectiveEdgeCount = hasCanvas ? canvasEdges.length : peerNodes.length;
 
   // 1. mesh_orchestrator
   emit("mesh_orchestrator", "running", "Planning multi-agent audit flow");
@@ -131,35 +535,62 @@ export async function runShowcasePipeline(options: ShowcasePipelineOptions): Pro
   nodeTraces.push(orchTrace);
   emit("mesh_orchestrator", "done", "Routed to spec_auditor");
 
-  // 2. spec_auditor — live fetch with graceful offline fallback
-  emit("spec_auditor", "running", `Fetching ${targetUrl}`);
+  // 2. spec_auditor — audit every peer currently on the canvas
+  emit("spec_auditor", "running", `Auditing ${peerNodes.length} peer site(s)`);
   const audStart = nowMs();
-  let auditSummary = "";
-  let auditToolStatus: "succeeded" | "error" = "succeeded";
-  let auditFailCount: number | undefined;
-  let manifestMs = 0;
-  try {
-    const report = await auditSiteUrl(targetUrl, {
-      timeoutMs: 6000,
-      fetchImpl: options.fetchImpl,
-      allowLoopback: true,
+  const auditToolCalls: ToolTrace[] = [];
+  const auditLines: string[] = [];
+
+  for (let i = 0; i < peerNodes.length; i += 1) {
+    const peer = peerNodes[i];
+    const resolvedUrl = resolveHttpAssetUrl(peer.manifestUrl) ?? peer.manifestUrl;
+    emit(peer.id, "running", `Fetching ${peer.label} manifest`);
+    const singleStart = nowMs();
+    let singleSummary = "";
+    let singleStatus: "succeeded" | "error" = "succeeded";
+    let singleFailCount: number | undefined;
+    try {
+      const report = await auditSiteUrl(resolvedUrl, {
+        timeoutMs: 6000,
+        fetchImpl: options.fetchImpl,
+        allowLoopback: true,
+      });
+      const manifestMs = report.metrics.manifestMs ?? 0;
+      singleFailCount = report.failCount;
+      const totalAuditMs = Math.round(
+        (report.metrics.manifestMs ?? 0) +
+          (report.metrics.linksMs ?? 0) +
+          (report.metrics.networkMs ?? 0),
+      );
+      options.onAuditReport?.(peer.manifestUrl, report, totalAuditMs, peer.id);
+      singleSummary = `${peer.label}: Verdict ${report.verdict} (${report.passCount} PASS / ${report.warnCount} WARN / ${report.failCount} FAIL, manifest ${manifestMs}ms)`;
+    } catch (err) {
+      singleStatus = "error";
+      const peerFallback = VERIFIED_PEERS.find(
+        (p) => p.manifestUrl === peer.manifestUrl || p.id === peer.id,
+      );
+      singleSummary = peerFallback
+        ? `${peer.label}: Live fetch blocked (${err instanceof Error ? err.message : "offline"}). Fallback baseline: ${peerFallback.baselineManifestMs}ms, CORS ${peerFallback.cors}.`
+        : `${peer.label}: Live fetch unavailable: ${err instanceof Error ? err.message : String(err)}`;
+    }
+    const singleLatency = Math.max(1, Math.round(nowMs() - singleStart));
+    auditLines.push(singleSummary);
+    auditToolCalls.push({
+      id: `${runId}-tc-audit-${i + 1}`,
+      toolName: "website_inspect_site_manifest",
+      effect: "read",
+      args: { peerId: peer.id, url: peer.manifestUrl },
+      status: singleStatus,
+      ...(singleFailCount !== undefined ? { auditFailCount: singleFailCount } : {}),
+      resultSummary: singleSummary,
+      latencyMs: singleLatency,
+      timestamp: new Date().toISOString(),
     });
-    manifestMs = report.metrics.manifestMs ?? 0;
-    auditFailCount = report.failCount;
-    const totalAuditMs = Math.round(
-      (report.metrics.manifestMs ?? 0) +
-        (report.metrics.linksMs ?? 0) +
-        (report.metrics.networkMs ?? 0),
-    );
-    options.onAuditReport?.(targetUrl, report, totalAuditMs);
-    auditSummary = `Verdict ${report.verdict}: ${report.passCount} PASS / ${report.warnCount} WARN / ${report.failCount} FAIL (manifest ${manifestMs}ms)`;
-  } catch (err) {
-    auditToolStatus = "error";
-    const peerFallback = VERIFIED_PEERS.find((p) => p.manifestUrl === targetUrl);
-    auditSummary = peerFallback
-      ? `Live fetch blocked (${err instanceof Error ? err.message : "offline"}). Fallback to verified baseline: ${peerFallback.baselineManifestMs}ms, CORS ${peerFallback.cors}.`
-      : `Live fetch unavailable: ${err instanceof Error ? err.message : String(err)}`;
+    emit(peer.id, singleStatus === "error" ? "error" : "done", singleSummary);
   }
+
+  const auditSummary =
+    auditLines.length > 0 ? auditLines.join(" | ") : "No external peer sites on canvas to audit.";
   const audLatency = Math.max(1, Math.round(nowMs() - audStart));
   nodeTraces.push({
     nodeId: "spec_auditor",
@@ -169,36 +600,26 @@ export async function runShowcasePipeline(options: ShowcasePipelineOptions): Pro
     endedAt: new Date().toISOString(),
     latencyMs: audLatency,
     outputText: auditSummary,
-    toolCalls: [
-      {
-        id: `${runId}-tc-1`,
-        toolName: "website_inspect_site_manifest",
-        effect: "read",
-        args: { url: targetUrl },
-        status: auditToolStatus,
-        ...(auditFailCount !== undefined ? { auditFailCount } : {}),
-        resultSummary: auditSummary,
-        latencyMs: audLatency,
-        timestamp: new Date().toISOString(),
-      },
-    ],
+    toolCalls: auditToolCalls,
   });
   emit("spec_auditor", "done", auditSummary);
 
   // 3. composer_planner
   emit("composer_planner", "running", "Preparing outbound payload");
   const compStart = nowMs();
+  const primaryPeerId = peerNodes[0]?.id ?? COMPANION_POLICY_SENTINEL.id;
   const payload = options.candidatePayload ?? {
-    selected_peer_id: "agent_customs",
+    selected_peer_id: primaryPeerId,
     last_audit_summary: auditSummary,
-    active_node_count: 5,
-    note: "Ready for Policy Sentinel review",
+    active_node_count: effectiveSiteCount,
+    note: "Ready for compliance review",
   };
   const allowedFields = options.allowedFields ?? [
     "selected_peer_id",
     "last_audit_summary",
     "active_node_count",
   ];
+  const topologySummary = `${effectiveSiteCount} sites / ${effectiveEdgeCount} links loaded`;
   const compLatency = Math.max(1, Math.round(nowMs() - compStart));
   nodeTraces.push({
     nodeId: "composer_planner",
@@ -207,42 +628,107 @@ export async function runShowcasePipeline(options: ShowcasePipelineOptions): Pro
     startedAt: new Date().toISOString(),
     endedAt: new Date().toISOString(),
     latencyMs: compLatency,
-    outputText: `Prepared workflow payload (${Object.keys(payload).length} candidate field(s)) for consent review.`,
+    outputText: `Prepared workflow payload (${Object.keys(payload).length} candidate field(s)) for consent review (${topologySummary}).`,
     toolCalls: [
       {
-        id: `${runId}-tc-2`,
+        id: `${runId}-tc-canvas`,
         toolName: "website_list_canvas_nodes",
         effect: "read",
         args: {},
         status: "succeeded",
-        resultSummary: "5 nodes / 4 edges loaded",
+        resultSummary: topologySummary,
         latencyMs: compLatency,
         timestamp: new Date().toISOString(),
       },
     ],
   });
-  emit("composer_planner", "done", "Payload scrubbed & queued");
+  emit("composer_planner", "done", `Payload scrubbed & queued (${topologySummary})`);
 
-  // 4. policy_sentinel (consent-gated cross-site irreversible dispatch)
-  emit("policy_sentinel", "awaiting_consent", "Waiting for visitor approval");
+  // 4. Consent-gated cross-site dispatch (Policy Sentinel if on canvas, else first peer)
+  const sentinelOnCanvas = hasCanvas
+    ? peerNodes.find((n) => n.id === COMPANION_POLICY_SENTINEL.id)
+    : undefined;
+  const dispatchTarget: CanvasNodeInput = hasCanvas
+    ? sentinelOnCanvas ??
+      peerNodes[0] ?? {
+        id: COMPANION_POLICY_SENTINEL.id,
+        label: COMPANION_POLICY_SENTINEL.name,
+        kind: "peer",
+        manifestUrl: COMPANION_POLICY_SENTINEL.manifestUrl,
+      }
+    : {
+        id: COMPANION_POLICY_SENTINEL.id,
+        label: COMPANION_POLICY_SENTINEL.name,
+        kind: "peer",
+        manifestUrl: COMPANION_POLICY_SENTINEL.manifestUrl,
+      };
+
+  const isSentinelTarget = dispatchTarget.id === COMPANION_POLICY_SENTINEL.id;
+  emit(dispatchTarget.id, "awaiting_consent", "Waiting for visitor approval");
   const peerStart = nowMs();
   const decision = await options.consentGate.request({
     actionName: "dispatch_peer_workflow",
-    targetOrigin: COMPANION_POLICY_SENTINEL.manifestUrl,
+    targetOrigin: dispatchTarget.manifestUrl,
     effect: "irreversible",
     args: payload,
     allowedFields,
-    reason: "Forward scrubbed audit summary to Policy Sentinel for compliance screening.",
+    reason: isSentinelTarget
+      ? "Forward scrubbed audit summary to Policy Sentinel for compliance screening."
+      : `Forward scrubbed sly_data allowlist payload to ${dispatchTarget.label}.`,
   });
-  const peerLatency = Math.max(1, Math.round(nowMs() - peerStart));
   const peerApproved = decision === "approved";
-  const peerOutput = peerApproved
-    ? `Policy Sentinel approved: riskLevel=low (${allowedFields.length} allowed field(s) screened).`
-    : "The user denied the cross-site dispatch to Policy Sentinel. Nothing was sent.";
+  const scrubbedPayload = buildFilteredPayload(payload, allowedFields);
+  let peerOutput: string;
+  let invokeMeta: Record<string, unknown> = { peerId: dispatchTarget.id, approved: peerApproved };
 
+  if (!peerApproved) {
+    peerOutput = `The user denied the cross-site dispatch to ${dispatchTarget.label}. Nothing was sent.`;
+  } else if (isSentinelTarget || options.peerInvoker) {
+    const invoker = options.peerInvoker
+      ? options.peerInvoker({
+          payload: scrubbedPayload,
+          allowedFields,
+          peerId: dispatchTarget.id,
+          peerManifestUrl: dispatchTarget.manifestUrl,
+        })
+      : invokePolicySentinelPeer({
+          payload: scrubbedPayload,
+          allowedFields,
+        });
+    const invokeResult = await invoker;
+    invokeMeta = {
+      peerId: dispatchTarget.id,
+      mode: invokeResult.mode,
+      riskLevel: invokeResult.riskLevel,
+      findingsCount: invokeResult.findingsCount,
+      safeFields: invokeResult.safeFields,
+      latencyMs: invokeResult.latencyMs,
+    };
+    const modeLabel =
+      invokeResult.mode === "bridge"
+        ? "live bridge"
+        : invokeResult.mode === "module"
+          ? "local module"
+          : "local fallback";
+    const fieldCount = invokeResult.safeFields.length;
+    const fieldWord = fieldCount === 1 ? "field" : "fields";
+    const findingWord = invokeResult.findingsCount === 1 ? "finding" : "findings";
+    const formattedLatency = `${Math.round(invokeResult.latencyMs).toLocaleString("en-US")} ms`;
+    peerOutput = `${dispatchTarget.label} screened ${fieldCount} ${fieldWord} via ${modeLabel} — risk: ${invokeResult.riskLevel} (${invokeResult.findingsCount} ${findingWord}, ${formattedLatency}).`;
+  } else {
+    const safeKeys = Object.keys(scrubbedPayload);
+    peerOutput = `Dispatched scrubbed sly_data allowlist (${safeKeys.length} field(s): ${safeKeys.join(", ") || "none"}) to ${dispatchTarget.label}.`;
+    invokeMeta = {
+      peerId: dispatchTarget.id,
+      mode: "allowlist_dispatch",
+      safeFields: safeKeys,
+    };
+  }
+
+  const peerLatency = Math.max(1, Math.round(nowMs() - peerStart));
   nodeTraces.push({
-    nodeId: "policy_sentinel",
-    label: "Policy Sentinel",
+    nodeId: dispatchTarget.id,
+    label: dispatchTarget.label,
     status: peerApproved ? "done" : "cancelled",
     startedAt: new Date().toISOString(),
     endedAt: new Date().toISOString(),
@@ -250,10 +736,10 @@ export async function runShowcasePipeline(options: ShowcasePipelineOptions): Pro
     outputText: peerOutput,
     toolCalls: [
       {
-        id: `${runId}-tc-3`,
+        id: `${runId}-tc-dispatch`,
         toolName: "website_dispatch_peer_workflow",
         effect: "irreversible",
-        args: scrubObjectSecrets(payload),
+        args: scrubObjectSecrets(invokeMeta),
         status: peerApproved ? "succeeded" : "cancelled",
         resultSummary: peerOutput,
         latencyMs: peerLatency,
@@ -261,7 +747,7 @@ export async function runShowcasePipeline(options: ShowcasePipelineOptions): Pro
       },
     ],
   });
-  emit("policy_sentinel", peerApproved ? "done" : "cancelled", peerOutput);
+  emit(dispatchTarget.id, peerApproved ? "done" : "cancelled", peerOutput);
 
   // 5. regression_analyst
   emit("regression_analyst", "running", "Compiling run summary");
@@ -270,9 +756,10 @@ export async function runShowcasePipeline(options: ShowcasePipelineOptions): Pro
   const totalDurationMs = Math.max(1, Math.round(nowMs() - runStart));
   const finalOutput = [
     `Showcase run completed (${peerApproved ? "approved" : "peer dispatch denied"}).`,
+    `- Topology: ${topologySummary}`,
     `- Audit: ${auditSummary}`,
     `- Peer: ${peerOutput}`,
-    `- Total runtime: ${totalDurationMs}ms`,
+    `- Total runtime: ${totalDurationMs.toLocaleString("en-US")} ms`,
   ].join("\n");
 
   nodeTraces.push({
@@ -285,7 +772,7 @@ export async function runShowcasePipeline(options: ShowcasePipelineOptions): Pro
     outputText: `Recorded ${nodeTraces.length + 1} node traces (${totalDurationMs}ms total).`,
     toolCalls: [],
   });
-  emit("regression_analyst", "done", `Done in ${totalDurationMs}ms`);
+  emit("regression_analyst", "done", `Done in ${totalDurationMs.toLocaleString("en-US")} ms`);
 
   const allLedger = options.consentGate.getAuditLedger();
   const consentEvents = allLedger.slice(startLedgerLen);
@@ -429,7 +916,7 @@ async function parseChatResponse(res: Response): Promise<ParsedCompletion> {
 }
 
 function normalizeCompletionsEndpoint(baseUrl: string): string {
-  const clean = baseUrl.trim().replace(/\/+$/, "");
+  const clean = normalizeProviderBaseUrl(baseUrl);
   if (clean.endsWith("/chat/completions")) return clean;
   return `${clean}/chat/completions`;
 }

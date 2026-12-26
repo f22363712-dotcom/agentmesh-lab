@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import { ConsentGate } from "../src/core/consentGate";
 import { containsSecret } from "../src/core/secretGuard";
 import {
+  invokePolicySentinelPeer,
+  normalizeProviderBaseUrl,
+  PROVIDER_PRESETS,
   runByokTurn,
   runShowcasePipeline,
   type AgentToolDef,
@@ -306,5 +309,200 @@ describe("agentRuntime", () => {
     expect(snapshot.nodeTraces).toHaveLength(5);
     expect(snapshot.consentEvents).toHaveLength(1);
     expect(statuses.some((s) => s.nodeId === "policy_sentinel" && s.status === "awaiting_consent")).toBe(true);
+  });
+
+  it("normalizes provider base URLs and exposes the DeepSeek preset", () => {
+    const deepseek = PROVIDER_PRESETS.find((p) => p.id === "deepseek");
+    expect(deepseek).toBeDefined();
+    expect(deepseek?.baseUrl).toBe("https://api.deepseek.com/v1");
+    expect(deepseek?.defaultModel).toBe("deepseek-chat");
+    expect(deepseek?.keyPrefixHint).toBe("sk-...");
+
+    expect(normalizeProviderBaseUrl("https://api.deepseek.com")).toBe("https://api.deepseek.com/v1");
+    expect(normalizeProviderBaseUrl("https://api.deepseek.com/")).toBe("https://api.deepseek.com/v1");
+    expect(normalizeProviderBaseUrl("https://api.deepseek.com/v1/")).toBe("https://api.deepseek.com/v1");
+    expect(normalizeProviderBaseUrl("https://api.otari.ai/api/v1/")).toBe("https://api.otari.ai/api/v1");
+    expect(normalizeProviderBaseUrl("https://api.openai.com/v1/")).toBe("https://api.openai.com/v1");
+    expect(normalizeProviderBaseUrl("https://custom.llm.example/openai/")).toBe(
+      "https://custom.llm.example/openai",
+    );
+  });
+
+  it("runs dynamic 2-node and 4-node canvas topologies with real counts and per-peer audits", async () => {
+    const makePeerFetch = (): typeof fetch => async (input) => {
+      const url = String(input);
+      if (url.endsWith("agent-manifest.json")) {
+        return new Response(
+          JSON.stringify({
+            brand: "Mock Peer",
+            networks: [{ name: "mock_peer", front_man: "agent_a", hocon: "./mock_peer.network.json" }],
+            llm_router: { base_url: "https://api.otari.ai/api/v1", mock: false },
+            peer_policy: { mode: "closed" },
+          }),
+          { status: 200, headers: { "Access-Control-Allow-Origin": "*" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          tools: [
+            {
+              name: "agent_a",
+              instructions: "Hello",
+              function: { description: "desc" },
+              tools: ["website_ping"],
+            },
+            { name: "website_ping", toolbox: "website_ping" },
+          ],
+        }),
+        { status: 200, headers: { "Access-Control-Allow-Origin": "*" } },
+      );
+    };
+
+    // 2-node Audit Bench (no Policy Sentinel on canvas)
+    const gate2 = new ConsentGate();
+    const unsub2 = gate2.subscribe((pending) => {
+      if (pending.length > 0) gate2.decide(pending[0].id, "approved");
+    });
+    const auditedIds2: string[] = [];
+    const snap2 = await runShowcasePipeline({
+      prompt: "Audit 2-node bench",
+      consentGate: gate2,
+      fetchImpl: makePeerFetch(),
+      canvasNodes: [
+        { id: "mesh_orchestrator", label: "Orchestrator", kind: "agent", manifestUrl: "./agent-manifest.json" },
+        {
+          id: "shutdown_clerk",
+          label: "Shutdown Clerk",
+          kind: "peer",
+          manifestUrl: "https://shutdown-clerk.pages.dev/agent-manifest.json",
+        },
+      ],
+      canvasEdges: [{ source: "mesh_orchestrator", target: "shutdown_clerk" }],
+      onAuditReport: (_url, _rep, _ms, peerId) => {
+        if (peerId) auditedIds2.push(peerId);
+      },
+    });
+    unsub2();
+
+    expect(auditedIds2).toEqual(["shutdown_clerk"]);
+    const comp2 = snap2.nodeTraces.find((t) => t.nodeId === "composer_planner");
+    expect(comp2?.toolCalls[0]?.resultSummary).toBe("2 sites / 1 links loaded");
+    expect(snap2.finalOutput).not.toContain("5 nodes / 4 edges");
+    expect(snap2.nodeTraces.some((t) => t.nodeId === "shutdown_clerk")).toBe(true);
+
+    // 4-node Ecosystem Mesh (with Policy Sentinel on canvas)
+    const gate4 = new ConsentGate();
+    const unsub4 = gate4.subscribe((pending) => {
+      if (pending.length > 0) gate4.decide(pending[0].id, "approved");
+    });
+    const auditedIds4: string[] = [];
+    const snap4 = await runShowcasePipeline({
+      prompt: "Audit 4-node ecosystem",
+      consentGate: gate4,
+      fetchImpl: makePeerFetch(),
+      canvasNodes: [
+        { id: "mesh_orchestrator", label: "Orchestrator", kind: "agent", manifestUrl: "./agent-manifest.json" },
+        {
+          id: "policy_sentinel",
+          label: "Policy Sentinel",
+          kind: "peer",
+          manifestUrl: "https://f22363712-dotcom.github.io/agentmesh-lab/peers/policy-sentinel/agent-manifest.json",
+        },
+        {
+          id: "agent_customs",
+          label: "Agent Customs",
+          kind: "peer",
+          manifestUrl: "https://montbaga.github.io/agent-customs/agent-manifest.json",
+        },
+        {
+          id: "nanda_seal_verifier",
+          label: "NandaSeal Trust Studio",
+          kind: "peer",
+          manifestUrl: "https://cocvn157.github.io/nanda-seal/agent-manifest.json",
+        },
+      ],
+      canvasEdges: [
+        { source: "mesh_orchestrator", target: "policy_sentinel" },
+        { source: "mesh_orchestrator", target: "agent_customs" },
+        { source: "mesh_orchestrator", target: "nanda_seal_verifier" },
+      ],
+      peerInvoker: async ({ payload, allowedFields }) => ({
+        mode: "bridge",
+        ok: true,
+        riskLevel: "low",
+        findingsCount: 0,
+        flaggedFields: [],
+        safeFields: Object.keys(payload).filter((k) => allowedFields.includes(k)),
+        secretDetected: false,
+        recommendation: "Clean",
+        latencyMs: 14,
+      }),
+      onAuditReport: (_url, _rep, _ms, peerId) => {
+        if (peerId) auditedIds4.push(peerId);
+      },
+    });
+    unsub4();
+
+    expect(auditedIds4).toEqual(["policy_sentinel", "agent_customs", "nanda_seal_verifier"]);
+    const comp4 = snap4.nodeTraces.find((t) => t.nodeId === "composer_planner");
+    expect(comp4?.toolCalls[0]?.resultSummary).toBe("4 sites / 3 links loaded");
+    const sent4 = snap4.nodeTraces.find((t) => t.nodeId === "policy_sentinel");
+    expect(sent4?.outputText).toContain("via live bridge");
+    expect(sent4?.outputText).toContain("14 ms");
+    expect(sent4?.outputText).toContain("risk: low");
+  });
+
+  it("handles peer dispatch fallback contract for both approved and denied decisions", async () => {
+    // Direct fallback in headless Node (no DOM/iframe)
+    const fallbackLow = await invokePolicySentinelPeer({
+      payload: { selected_peer_id: "agent_customs" },
+      allowedFields: ["selected_peer_id"],
+      bridgeUrl: "invalid://nope",
+      moduleUrl: "invalid://nope",
+    });
+    expect(fallbackLow.mode).toBe("fallback");
+    expect(fallbackLow.riskLevel).toBe("low");
+    expect(fallbackLow.safeFields).toEqual(["selected_peer_id"]);
+
+    const fallbackMed = await invokePolicySentinelPeer({
+      payload: { selected_peer_id: "agent_customs", extra_field: "unapproved" },
+      allowedFields: ["selected_peer_id"],
+      bridgeUrl: "invalid://nope",
+      moduleUrl: "invalid://nope",
+    });
+    expect(fallbackMed.mode).toBe("fallback");
+    expect(fallbackMed.riskLevel).toBe("medium");
+    expect(fallbackMed.flaggedFields).toEqual(["extra_field"]);
+
+    // Denied dispatch must NOT invoke peerInvoker
+    let invokerCalls = 0;
+    const denyGate = new ConsentGate();
+    const unsubDeny = denyGate.subscribe((pending) => {
+      if (pending.length > 0) denyGate.decide(pending[0].id, "denied");
+    });
+    const denySnap = await runShowcasePipeline({
+      prompt: "Denied dispatch check",
+      consentGate: denyGate,
+      fetchImpl: async () => new Response("{}", { status: 404 }),
+      peerInvoker: async () => {
+        invokerCalls += 1;
+        return {
+          mode: "bridge",
+          ok: true,
+          riskLevel: "low",
+          findingsCount: 0,
+          flaggedFields: [],
+          safeFields: [],
+          secretDetected: false,
+          recommendation: "Clean",
+          latencyMs: 5,
+        };
+      },
+    });
+    unsubDeny();
+
+    expect(invokerCalls).toBe(0);
+    expect(denySnap.status).toBe("cancelled");
+    expect(denySnap.nodeTraces.find((t) => t.nodeId === "policy_sentinel")?.status).toBe("cancelled");
   });
 });

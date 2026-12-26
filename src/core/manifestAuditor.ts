@@ -1040,7 +1040,7 @@ export async function auditSiteUrl(
       const res = await fetchFn(url, { mode: "cors", signal: controller.signal });
       const ms = Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - start);
       const corsHeader = res.headers.get("access-control-allow-origin");
-      const cors = corsHeader ?? (res.type === "cors" ? "allowed (CORS)" : null);
+      const cors = corsHeader ?? (res.type === "cors" ? "Allowed" : null);
       if (!res.ok) {
         return { data: null, cors, ms, error: `HTTP ${res.status}` };
       }

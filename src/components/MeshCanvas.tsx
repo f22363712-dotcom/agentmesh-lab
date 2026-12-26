@@ -5,7 +5,7 @@ import {
   BaseEdge,
   Controls,
   EdgeLabelRenderer,
-  getSmoothStepPath,
+  getBezierPath,
   MarkerType,
   MiniMap,
   ReactFlow,
@@ -15,13 +15,15 @@ import {
   type OnEdgesChange,
   type OnNodesChange,
 } from "@xyflow/react";
-import { Activity, Check, Link2, RotateCcw, ShieldCheck } from "lucide-react";
+import { Check, Link2, RotateCcw } from "lucide-react";
 import {
   CANVAS_PRESETS,
+  formatMs,
   type CanvasOrientation,
   type CanvasPresetId,
   type MeshFlowEdge,
   type MeshFlowNode,
+  type WorkbenchMode,
 } from "../types/workbench";
 import { AgentNodeCard } from "./AgentNodeCard";
 
@@ -38,14 +40,14 @@ function LabeledMeshEdge({
   style,
   markerEnd,
 }: EdgeProps<MeshFlowEdge>) {
-  const [edgePath, labelX, labelY] = getSmoothStepPath({
+  const [edgePath, labelX, labelY] = getBezierPath({
     sourceX,
     sourceY,
     sourcePosition,
     targetX,
     targetY,
     targetPosition,
-    borderRadius: 12,
+    curvature: 0.28,
   });
 
   const tooltip = data?.fullFields ?? (typeof label === "string" ? label : undefined);
@@ -62,7 +64,7 @@ function LabeledMeshEdge({
               transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
               pointerEvents: "all",
             }}
-            className="nodrag nopan rounded-full border border-[#CBD5E1] bg-white px-2 py-0.5 font-mono text-[9.5px] font-medium leading-tight text-[#334155] shadow-xs whitespace-nowrap"
+            className="nodrag nopan rounded-full border border-white/10 bg-[#0E121B]/95 px-2.5 py-0.5 font-mono text-[10px] leading-tight text-slate-300 shadow-[0_6px_16px_-4px_rgba(0,0,0,0.7)] backdrop-blur-sm whitespace-nowrap"
           >
             {label}
           </div>
@@ -92,9 +94,9 @@ function FlowViewportSync({
   useEffect(() => {
     const id = window.requestAnimationFrame(() => {
       void fitView({
-        padding: orientation === "vertical" ? 0.14 : 0.12,
-        minZoom: orientation === "vertical" ? 0.65 : 0.82,
-        maxZoom: orientation === "vertical" ? 1 : 1.15,
+        padding: orientation === "vertical" ? 0.16 : 0.15,
+        minZoom: orientation === "vertical" ? 0.62 : 0.78,
+        maxZoom: orientation === "vertical" ? 1 : 1.12,
         duration: 180,
       });
     });
@@ -120,6 +122,7 @@ interface MeshCanvasProps {
   lastRunDurationMs: number | null;
   latestRunConsentCount: number;
   elapsedMs: number;
+  mode?: WorkbenchMode;
 }
 
 export function MeshCanvas({
@@ -138,6 +141,7 @@ export function MeshCanvas({
   lastRunDurationMs,
   latestRunConsentCount,
   elapsedMs,
+  mode = "showcase",
 }: MeshCanvasProps) {
   const [copiedLink, setCopiedLink] = useState(false);
 
@@ -147,27 +151,36 @@ export function MeshCanvas({
     className: isRunning ? "agentmesh-edge-running" : "",
     markerEnd: {
       type: MarkerType.ArrowClosed,
-      width: 14,
-      height: 14,
-      color: isRunning ? "#0F5C4D" : "#94A3B8",
+      width: 13,
+      height: 13,
+      color: isRunning ? "#10B981" : "#475569",
     },
     style: {
-      stroke: isRunning ? "#0F5C4D" : "#64748B",
+      stroke: isRunning ? "#10B981" : "#334155",
       strokeWidth: isRunning ? 2 : 1.5,
     },
   }));
 
-  const consentGatesCount = Math.max(
-    1,
-    nodes.filter((n) => n.data.kind === "peer").length > 0 ? 1 : 0,
+  const hasAwaitingConsent = nodes.some((n) => n.data.status === "awaiting_consent");
+  const hasErrorOrDenied = nodes.some(
+    (n) =>
+      n.data.status === "error" ||
+      n.data.status === "cancelled" ||
+      (typeof n.data.failCount === "number" && n.data.failCount > 0),
   );
+
+  // Subtle living ambient radial dome behind React Flow canvas (<=10% opacity)
+  const ambientGlowColor = hasAwaitingConsent
+    ? "rgba(245, 158, 11, 0.10)"
+    : hasErrorOrDenied
+      ? "rgba(239, 68, 68, 0.095)"
+      : "rgba(16, 185, 129, 0.085)";
 
   const handleCopyShareLink = () => {
     const shareUrl =
       typeof window !== "undefined" && window.location?.href?.startsWith("http")
         ? window.location.href
         : "https://f22363712-dotcom.github.io/agentmesh-lab/";
-    const presetMeta = CANVAS_PRESETS.find((p) => p.id === activePreset);
     const urlObj = (() => {
       try {
         const u = new URL(shareUrl);
@@ -180,19 +193,26 @@ export function MeshCanvas({
     void navigator.clipboard?.writeText(urlObj).catch(() => {});
     setCopiedLink(true);
     window.setTimeout(() => setCopiedLink(false), 1800);
-    void presetMeta;
   };
 
   return (
-    <section className="relative flex h-full min-w-0 flex-1 flex-col bg-[#F7F8FA]">
-      {/* Subtle floating toolbar top-left */}
-      <div className="pointer-events-none absolute left-3 top-3 right-3 z-20 flex flex-wrap items-center justify-between gap-2">
-        <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
-          {/* Canvas Preset Switcher */}
+    <section className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-[#06080C]">
+      {/* Living Ambient Radial Glow Dome */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 transition-all duration-700"
+        style={{
+          background: `radial-gradient(62% 48% at 50% 50%, ${ambientGlowColor} 0%, transparent 72%)`,
+        }}
+      />
+
+      {/* Floating Apple/Linear Frosted Pill Dock — Top Center */}
+      <div className="pointer-events-none absolute inset-x-3 top-3.5 z-20 flex justify-center">
+        <div className="pointer-events-auto flex max-w-full items-center gap-1 rounded-full border border-white/[0.08] bg-[#0D1017]/80 p-1 shadow-[0_14px_34px_-12px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-xl">
           <div
             role="group"
             aria-label="Canvas topology presets"
-            className="inline-flex items-center rounded-md border border-[#E2E8F0] bg-white/95 p-0.5 shadow-xs backdrop-blur-xs"
+            className="inline-flex items-center gap-0.5"
           >
             {CANVAS_PRESETS.map((preset) => {
               const active = activePreset === preset.id;
@@ -201,12 +221,12 @@ export function MeshCanvas({
                   key={preset.id}
                   type="button"
                   onClick={() => onSelectPreset(preset.id)}
-                  className={`rounded px-2 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
-                    active
-                      ? "bg-[#ECFDF5] text-[#0F5C4D]"
-                      : "text-[#475569] hover:text-[#0F172A]"
-                  }`}
                   title={`${preset.label} (${preset.siteCount} sites)`}
+                  className={`rounded-full px-2.5 py-1 text-[11px] font-medium whitespace-nowrap transition-all ${
+                    active
+                      ? "bg-white/[0.11] text-slate-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]"
+                      : "text-slate-400 hover:bg-white/[0.05] hover:text-slate-200"
+                  }`}
                 >
                   <span className="hidden xl:inline">{preset.label}</span>
                   <span className="xl:hidden">{preset.shortLabel}</span>
@@ -215,49 +235,45 @@ export function MeshCanvas({
             })}
           </div>
 
-          <div className="hidden sm:inline-flex items-center gap-2 rounded-md border border-[#E2E8F0] bg-white/95 px-2.5 py-1.5 text-[11px] text-[#334155] shadow-xs backdrop-blur-xs">
-            <span className="tabular-nums font-medium text-[#0F172A]">
-              {nodes.length} site{nodes.length === 1 ? "" : "s"}
-            </span>
-            <span className="text-[#CBD5E1]">·</span>
-            <span className="tabular-nums">
-              {edges.length} link{edges.length === 1 ? "" : "s"}
-            </span>
-            <span className="text-[#CBD5E1]">·</span>
-            <span className="inline-flex items-center gap-1 tabular-nums text-[#0F5C4D]">
-              <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.5} />
-              {consentGatesCount} gate
-            </span>
-          </div>
-        </div>
+          <span className="mx-1 hidden h-4 w-px bg-white/[0.08] sm:block" aria-hidden="true" />
 
-        <div className="pointer-events-auto flex items-center gap-1.5">
+          <div className="hidden items-center gap-1.5 px-1.5 font-mono text-[10.5px] text-slate-400 tabular-nums sm:inline-flex">
+            <span className="text-slate-200">{nodes.length} sites</span>
+            <span className="text-slate-600">·</span>
+            <span>{edges.length} links</span>
+          </div>
+
+          <span className="mx-0.5 h-4 w-px bg-white/[0.08]" aria-hidden="true" />
+
           <button
             type="button"
             onClick={handleCopyShareLink}
             title="Copy shareable link for this topology preset"
             aria-label="Copy share link"
-            className="inline-flex items-center gap-1 rounded-md border border-[#CBD5E1] bg-white/95 px-2 py-1.5 text-[11px] font-medium text-[#334155] shadow-xs transition-colors hover:border-[#0F5C4D] hover:bg-[#ECFDF5] hover:text-[#0F5C4D]"
+            className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium text-slate-400 transition-colors hover:bg-white/[0.07] hover:text-slate-100"
           >
             {copiedLink ? (
-              <Check className="h-3.5 w-3.5 text-[#0F5C4D]" strokeWidth={2} />
+              <Check className="h-3.5 w-3.5 text-emerald-400" strokeWidth={2} />
             ) : (
               <Link2 className="h-3.5 w-3.5" strokeWidth={1.5} />
             )}
-            <span className="hidden sm:inline">{copiedLink ? "Copied" : "Share"}</span>
+            <span className="hidden md:inline">{copiedLink ? "Copied" : "Share"}</span>
           </button>
+
           <button
             type="button"
             onClick={onResetLayout}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[#CBD5E1] bg-white/95 px-2.5 py-1.5 text-[11px] font-medium text-[#334155] shadow-xs transition-colors hover:border-[#0F5C4D] hover:bg-[#ECFDF5] hover:text-[#0F5C4D]"
+            title="Reset node layout"
+            aria-label="Reset Flow"
+            className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium text-slate-400 transition-colors hover:bg-white/[0.07] hover:text-slate-100"
           >
             <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.5} />
-            Reset Flow
+            <span className="hidden md:inline">Reset</span>
           </button>
         </div>
       </div>
 
-      <div className="h-full w-full flex-1">
+      <div className="relative z-10 h-full w-full flex-1">
         <ReactFlow
           nodes={nodes}
           edges={styledEdges}
@@ -270,59 +286,73 @@ export function MeshCanvas({
           onPaneClick={() => onSelectNode(null)}
           fitView
           fitViewOptions={{
-            padding: orientation === "vertical" ? 0.14 : 0.12,
-            minZoom: orientation === "vertical" ? 0.65 : 0.82,
-            maxZoom: orientation === "vertical" ? 1 : 1.15,
+            padding: orientation === "vertical" ? 0.16 : 0.15,
+            minZoom: orientation === "vertical" ? 0.62 : 0.78,
+            maxZoom: orientation === "vertical" ? 1 : 1.12,
           }}
           minZoom={0.45}
           maxZoom={1.6}
           proOptions={{ hideAttribution: true }}
         >
           <FlowViewportSync orientation={orientation} layoutVersion={layoutVersion} />
-          <Background variant={BackgroundVariant.Dots} gap={18} size={1.25} color="#CBD5E1" />
+          <Background variant={BackgroundVariant.Dots} gap={24} size={1.1} color="#1C2333" />
           <Controls position="bottom-right" showInteractive={false} />
           {nodes.length >= 5 && (
             <MiniMap
               position="bottom-right"
-              style={{ marginBottom: 108, width: 132, height: 78 }}
+              style={{ marginBottom: 112, width: 132, height: 78 }}
               className="hidden sm:block"
               nodeColor={(n) => {
                 const st = (n.data as { status?: string })?.status;
-                if (st === "done") return "#0F5C4D";
-                if (st === "awaiting_consent") return "#B45309";
-                if (st === "error") return "#B91C1C";
-                return "#94A3B8";
+                if (st === "done") return "#10B981";
+                if (st === "awaiting_consent") return "#F59E0B";
+                if (st === "error" || st === "cancelled") return "#EF4444";
+                return "#475569";
               }}
-              maskColor="rgba(247, 248, 250, 0.72)"
+              maskColor="rgba(6, 8, 12, 0.72)"
             />
           )}
         </ReactFlow>
       </div>
 
-      {/* Floating live telemetry pill bottom-left */}
-      {(isRunning || lastRunDurationMs !== null) && (
-        <div className="pointer-events-none absolute bottom-3 left-3 z-20 inline-flex items-center gap-2 rounded-md border border-[#E2E8F0] bg-white/95 px-2.5 py-1.5 text-[11.5px] text-[#334155] shadow-xs">
-          <Activity
-            className={`h-3.5 w-3.5 ${isRunning ? "text-[#0F5C4D] animate-pulse" : "text-[#0F5C4D]"}`}
-            strokeWidth={1.5}
-          />
-          {isRunning ? (
-            <span className="tabular-nums font-medium text-[#0F172A]">
-              Running · {elapsedMs} ms
+      {/* Bottom-left floating subtle telemetry strip */}
+      <div className="pointer-events-none absolute bottom-3.5 left-3.5 z-20 inline-flex items-center gap-2 rounded-full border border-white/[0.07] bg-[#0D1017]/80 px-3 py-1.5 font-mono text-[10.5px] text-slate-400 shadow-[0_8px_24px_-8px_rgba(0,0,0,0.8)] backdrop-blur-md">
+        <span
+          aria-hidden="true"
+          className={`h-1.5 w-1.5 rounded-full ${
+            isRunning
+              ? "bg-emerald-400 animate-pulse shadow-[0_0_8px_rgba(16,185,129,0.9)]"
+              : hasAwaitingConsent
+                ? "bg-amber-400 animate-pulse shadow-[0_0_8px_rgba(245,158,11,0.9)]"
+                : hasErrorOrDenied
+                  ? "bg-rose-400"
+                  : "bg-emerald-400/80"
+          }`}
+        />
+        {isRunning ? (
+          <span className="tabular-nums text-emerald-300">
+            Running · {formatMs(elapsedMs)}
+          </span>
+        ) : lastRunDurationMs !== null ? (
+          <>
+            <span className="tabular-nums text-slate-200">
+              Last run {formatMs(lastRunDurationMs)}
             </span>
-          ) : (
-            <>
-              <span className="tabular-nums font-medium text-[#0F172A]">
-                Last run {lastRunDurationMs} ms
-              </span>
-              <span className="text-[#CBD5E1]">·</span>
-              <span className="tabular-nums text-[#475569]">
-                {latestRunConsentCount} consent gate{latestRunConsentCount === 1 ? "" : "s"}
-              </span>
-            </>
-          )}
-        </div>
-      )}
+            <span className="text-[#8B95A5]">·</span>
+            <span className="tabular-nums">
+              {latestRunConsentCount} consent gate{latestRunConsentCount === 1 ? "" : "s"}
+            </span>
+            <span className="hidden text-[#8B95A5] sm:inline">·</span>
+            <span className="hidden text-[#8B95A5] sm:inline">mode: {mode}</span>
+          </>
+        ) : (
+          <>
+            <span className="text-slate-300">Ready</span>
+            <span className="text-[#8B95A5]">·</span>
+            <span className="text-[#8B95A5]">mode: {mode}</span>
+          </>
+        )}
+      </div>
     </section>
   );
 }

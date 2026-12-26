@@ -2,26 +2,24 @@
 @import "@xyflow/react/dist/style.css";
 
 @theme {
-  --font-sans: "Inter", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-sans: "Plus Jakarta Sans", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-serif: "Instrument Serif", Georgia, Cambria, "Times New Roman", serif;
   --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 :root {
-  color-scheme: light;
-  --bg-canvas: #F7F8FA;
-  --bg-surface: #FFFFFF;
-  --border-subtle: #E2E8F0;
-  --border-strong: #CBD5E1;
-  --text-primary: #0F172A;
-  --text-secondary: #475569;
-  --text-muted: #64748B;
-  --accent: #0F5C4D;
-  --accent-hover: #0B473C;
-  --accent-soft: #ECFDF5;
-  --warn: #B45309;
-  --warn-soft: #FFFBEB;
-  --err: #B91C1C;
-  --err-soft: #FEF2F2;
+  color-scheme: dark;
+  --bg-void: #06080c;
+  --bg-panel: #0a0d13;
+  --bg-header: rgba(9, 12, 18, 0.82);
+  --border-hairline: rgba(255, 255, 255, 0.065);
+  --border-specular: rgba(255, 255, 255, 0.085);
+  --text-primary: #f1f5f9;
+  --text-secondary: #94a3b8;
+  --text-muted: #8b95a5;
+  --emerald: #10b981;
+  --amber: #f59e0b;
+  --rose: #ef4444;
 }
 
 html,
@@ -30,20 +28,80 @@ body,
   height: 100%;
   margin: 0;
   padding: 0;
-  background-color: var(--bg-canvas);
+  background-color: var(--bg-void);
   color: var(--text-primary);
   font-family: var(--font-sans);
   overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Anti-banding SVG micro-grain overlay */
+.surface-grain::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  pointer-events: none;
+  opacity: 0.028;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 240 240' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  background-repeat: repeat;
+  background-size: 200px 200px;
+}
+
+/* Machined Obsidian Metal surface with 1px specular top rim */
+.obsidian-surface {
+  background: linear-gradient(180deg, #131722 0%, #0d1018 100%);
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.11),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.45),
+    0 16px 38px -14px rgba(0, 0, 0, 0.72);
+}
+
+/* Recessed Machined Aluminum Well */
+.obsidian-well {
+  background: rgba(2, 4, 8, 0.58);
+  border: 1px solid rgba(255, 255, 255, 0.055);
+  box-shadow:
+    inset 0 1px 2px rgba(0, 0, 0, 0.65),
+    0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+/* Strict type roles */
+.spec-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.2;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: #8b95a5;
+}
+
+.hero-num {
+  font-variant-numeric: tabular-nums lining-nums;
+  letter-spacing: -0.03em;
+}
+
+.font-instrument {
+  font-family: var(--font-serif);
+  font-style: italic;
 }
 
 .tabular-nums {
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: tabular-nums lining-nums;
 }
 
-/* Crisp thin scrollbars */
+/* Native dark select styling */
+select option {
+  background-color: #0d1018;
+  color: #f1f5f9;
+}
+
+/* Crisp dark custom scrollbars */
 * {
   scrollbar-width: thin;
-  scrollbar-color: #CBD5E1 transparent;
+  scrollbar-color: rgba(255, 255, 255, 0.1) transparent;
 }
 
 *::-webkit-scrollbar {
@@ -56,32 +114,43 @@ body,
 }
 
 *::-webkit-scrollbar-thumb {
-  background-color: #CBD5E1;
+  background-color: rgba(255, 255, 255, 0.1);
   border-radius: 9999px;
 }
 
 *::-webkit-scrollbar-thumb:hover {
-  background-color: #94A3B8;
+  background-color: rgba(255, 255, 255, 0.2);
 }
 
-/* React Flow precision light styling */
+/* React Flow Obsidian Precision styling */
 .react-flow__controls {
-  border: 1px solid #E2E8F0 !important;
-  border-radius: 8px !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  border-radius: 10px !important;
   overflow: hidden;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05) !important;
+  background: rgba(13, 16, 23, 0.85) !important;
+  backdrop-filter: blur(12px) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 12px 28px -10px rgba(0, 0, 0, 0.7) !important;
 }
 
 .react-flow__controls-button {
-  background: #FFFFFF !important;
-  border-bottom: 1px solid #E2E8F0 !important;
-  color: #334155 !important;
-  width: 28px !important;
-  height: 28px !important;
+  background: transparent !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06) !important;
+  color: #cbd5e1 !important;
+  fill: #cbd5e1 !important;
+  width: 30px !important;
+  height: 30px !important;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.react-flow__controls-button svg {
+  fill: currentColor !important;
 }
 
 .react-flow__controls-button:hover {
-  background: #F1F5F9 !important;
+  background: rgba(255, 255, 255, 0.07) !important;
+  color: #f8fafc !important;
 }
 
 .react-flow__controls-button:last-child {
@@ -89,14 +158,17 @@ body,
 }
 
 .react-flow__minimap {
-  border: 1px solid #E2E8F0 !important;
-  border-radius: 8px !important;
-  background: #FFFFFF !important;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05) !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  border-radius: 10px !important;
+  overflow: hidden;
+  background: rgba(10, 13, 19, 0.9) !important;
+  backdrop-filter: blur(12px) !important;
+  box-shadow: 0 12px 28px -10px rgba(0, 0, 0, 0.7) !important;
 }
 
 .react-flow__edge-path {
   stroke-linecap: round;
+  transition: stroke 0.25s ease, filter 0.25s ease;
 }
 
 .react-flow__edgelabel-renderer {
@@ -106,36 +178,70 @@ body,
 .react-flow__handle {
   width: 9px !important;
   height: 9px !important;
-  background: #FFFFFF !important;
-  border: 1.5px solid #94A3B8 !important;
-  transition: opacity 0.15s ease, border-color 0.15s ease;
+  background: #0d1018 !important;
+  border: 1.5px solid #64748b !important;
+  box-shadow: 0 0 0 2px #06080c;
+  transition: opacity 0.15s ease, border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .react-flow__handle:hover {
-  border-color: #0F5C4D !important;
-  background: #ECFDF5 !important;
+  border-color: #10b981 !important;
+  background: #10b981 !important;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.25);
 }
 
+/* Energy edge flow animation */
 @keyframes agentmesh-dash {
   to {
-    stroke-dashoffset: -24;
+    stroke-dashoffset: -28;
   }
 }
 
 .agentmesh-edge-running .react-flow__edge-path {
-  stroke-dasharray: 6 6;
-  animation: agentmesh-dash 0.75s linear infinite;
+  stroke-dasharray: 7 7;
+  animation: agentmesh-dash 0.8s linear infinite;
+  filter: drop-shadow(0 0 6px rgba(16, 185, 129, 0.55));
 }
 
-@keyframes agentmesh-pulse {
+/* Semantic node pulse animations */
+@keyframes agentmesh-pulse-emerald {
   0%, 100% {
-    box-shadow: 0 0 0 0 rgba(15, 92, 77, 0.28);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.14),
+      inset 0 -1px 0 rgba(0, 0, 0, 0.45),
+      0 0 0 0 rgba(16, 185, 129, 0.3),
+      0 16px 38px -14px rgba(0, 0, 0, 0.78);
   }
   50% {
-    box-shadow: 0 0 0 6px rgba(15, 92, 77, 0);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.18),
+      inset 0 -1px 0 rgba(0, 0, 0, 0.45),
+      0 0 0 6px rgba(16, 185, 129, 0),
+      0 16px 38px -14px rgba(16, 185, 129, 0.25);
+  }
+}
+
+@keyframes agentmesh-pulse-amber {
+  0%, 100% {
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.12),
+      inset 0 -1px 0 rgba(0, 0, 0, 0.45),
+      0 0 0 0 rgba(245, 158, 11, 0.32),
+      0 16px 38px -14px rgba(0, 0, 0, 0.78);
+  }
+  50% {
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.16),
+      inset 0 -1px 0 rgba(0, 0, 0, 0.45),
+      0 0 0 6px rgba(245, 158, 11, 0),
+      0 16px 38px -14px rgba(245, 158, 11, 0.24);
   }
 }
 
 .agentmesh-node-running {
-  animation: agentmesh-pulse 1.5s ease-in-out infinite;
+  animation: agentmesh-pulse-emerald 1.5s ease-in-out infinite;
+}
+
+.agentmesh-node-consent {
+  animation: agentmesh-pulse-amber 1.8s ease-in-out infinite;
 }

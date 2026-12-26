@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { Download, KeyRound, Loader2, Play, Square, CheckCircle2 } from "lucide-react";
+import { Check, Download, KeyRound, Loader2, Play, Square } from "lucide-react";
 import { PROVIDER_PRESETS } from "../runtime/agentRuntime";
 import type { WorkbenchMode } from "../types/workbench";
 
@@ -39,80 +39,88 @@ export function HeaderBar({
   };
 
   return (
-    <header className="shrink-0 border-b border-[#E2E8F0] bg-white px-2.5 py-1.5 sm:px-3 sm:py-2 lg:h-[54px] lg:px-4 lg:py-0">
-      <div className="flex h-full flex-wrap items-center justify-between gap-1.5 sm:gap-2 lg:flex-nowrap lg:gap-3">
-        {/* Left: Brand wordmark + SVG node-grid mark + spec pill */}
-        <div className="flex items-center gap-2 shrink-0">
-          <div className="flex h-6 w-6 sm:h-7 sm:w-7 items-center justify-center rounded-md border border-[#CBD5E1] bg-[#ECFDF5]">
-            <svg
-              viewBox="0 0 24 24"
-              className="h-3.5 w-3.5 sm:h-4 sm:w-4"
-              fill="none"
-              stroke="#0F5C4D"
-              strokeWidth="1.75"
+    <header className="shrink-0 border-b border-white/[0.07] bg-[#090C12]/80 px-3 py-2 backdrop-blur-xl lg:h-[56px] lg:px-4 lg:py-0">
+      <div className="flex h-full flex-wrap items-center justify-between gap-2 lg:flex-nowrap lg:gap-4">
+        {/* Left: Sleek emerald-dot mark + AgentMesh Lab serif italic + subtle unboxed micro-tag */}
+        <div className="flex shrink-0 items-center gap-2.5">
+          <svg
+            viewBox="0 0 24 24"
+            className="h-5 w-5 shrink-0"
+            fill="none"
+            aria-hidden="true"
+          >
+            <path
+              d="M6.5 6.5h11M6.5 6.5 12 17.5l5.5-11"
+              stroke="rgba(148,163,184,0.45)"
+              strokeWidth="1.4"
               strokeLinecap="round"
               strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <rect x="3" y="3" width="6" height="6" rx="1.5" fill="#FFFFFF" />
-              <rect x="15" y="3" width="6" height="6" rx="1.5" fill="#FFFFFF" />
-              <rect x="9" y="15" width="6" height="6" rx="1.5" fill="#0F5C4D" />
-              <path d="M9 6h6M6 9v2a2 2 0 0 0 2 2h4m6-4v2a2 2 0 0 1-2 2h-4v2" />
-            </svg>
-          </div>
-          <div className="flex items-center gap-2">
-            <span className="text-[14px] sm:text-[14.5px] font-semibold tracking-tight text-[#0F172A]">
-              AgentMesh Lab
+            />
+            <circle cx="6.5" cy="6.5" r="2.2" fill="#10B981" />
+            <circle cx="17.5" cy="6.5" r="2" fill="#0B0E14" stroke="#64748B" strokeWidth="1.4" />
+            <circle cx="12" cy="17.5" r="2.4" fill="#10B981" />
+            <circle cx="12" cy="17.5" r="4.8" fill="#10B981" fillOpacity="0.18" />
+          </svg>
+          <div className="flex items-baseline gap-1.5">
+            <span className="text-[14.5px] font-semibold tracking-tight text-slate-100">
+              AgentMesh
             </span>
-            <span className="hidden md:inline-flex rounded-full border border-[#CBD5E1] bg-[#F8FAFC] px-2 py-0.5 font-mono text-[10.5px] font-medium text-[#475569]">
-              MVP Profile 0.3
+            <span className="font-instrument text-[19px] leading-none text-emerald-400">
+              Lab
+            </span>
+            <span className="ml-1 hidden font-mono text-[9.5px] uppercase tracking-[0.14em] text-[#8B95A5] md:inline">
+              MVP 0.3
             </span>
           </div>
         </div>
 
-        {/* Center: Mode toggle + sleek always-visible inline provider/key bar */}
-        <div className="order-3 flex h-[34px] w-full items-center gap-1.5 lg:order-2 lg:h-auto lg:w-auto lg:flex-nowrap lg:justify-center lg:gap-2">
-          <div
-            className="inline-flex shrink-0 rounded-md border border-[#E2E8F0] bg-[#F7F8FA] p-0.5"
-            role="group"
-            aria-label="Execution mode"
-          >
-            <button
-              type="button"
-              onClick={() => onModeChange("showcase")}
-              className={`rounded px-2 py-0.5 text-[11px] sm:px-2.5 sm:py-1 sm:text-[12px] font-medium transition-colors whitespace-nowrap ${
-                mode === "showcase"
-                  ? "bg-white text-[#0F172A] shadow-xs"
-                  : "text-[#64748B] hover:text-[#0F172A]"
-              }`}
-            >
-              <span className="hidden sm:inline">Showcase (No Key)</span>
-              <span className="sm:hidden">Showcase</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onModeChange("byok")}
-              className={`rounded px-2 py-0.5 text-[11px] sm:px-2.5 sm:py-1 sm:text-[12px] font-medium transition-colors whitespace-nowrap ${
-                mode === "byok"
-                  ? "bg-white text-[#0F5C4D] shadow-xs"
-                  : "text-[#64748B] hover:text-[#0F172A]"
-              }`}
-            >
-              <span className="hidden sm:inline">BYOK Live LLM</span>
-              <span className="sm:hidden">BYOK</span>
-            </button>
-          </div>
-
+        {/* Center: ONE single recessed .obsidian-well capsule combining mode + provider + key + Save Key */}
+        <div className="order-3 w-full lg:order-2 lg:flex lg:w-auto lg:flex-1 lg:justify-center">
           <form
             onSubmit={handleKeySubmit}
-            className="flex h-[30px] min-w-0 flex-1 items-center gap-1 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-1.5 lg:h-[32px] lg:flex-initial lg:gap-1.5"
+            className="obsidian-well flex h-[34px] w-full items-center gap-1 rounded-full px-1 lg:w-auto lg:max-w-[540px]"
           >
-            <KeyRound className="hidden h-3.5 w-3.5 shrink-0 text-[#64748B] sm:block" strokeWidth={1.5} />
+            <div
+              className="inline-flex shrink-0 items-center rounded-full p-0.5"
+              role="group"
+              aria-label="Execution mode"
+            >
+              <button
+                type="button"
+                onClick={() => onModeChange("showcase")}
+                className={`rounded-full px-2 py-1 text-[10.5px] sm:px-2.5 sm:text-[11px] font-medium whitespace-nowrap transition-colors ${
+                  mode === "showcase"
+                    ? "bg-white/[0.11] text-slate-100"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                Showcase
+              </button>
+              <button
+                type="button"
+                onClick={() => onModeChange("byok")}
+                className={`rounded-full px-2 py-1 text-[10.5px] sm:px-2.5 sm:text-[11px] font-medium whitespace-nowrap transition-colors ${
+                  mode === "byok"
+                    ? "bg-emerald-500/20 text-emerald-300"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                BYOK
+              </button>
+            </div>
+
+            <span className="h-4 w-px shrink-0 bg-white/[0.08]" aria-hidden="true" />
+
+            <KeyRound
+              className="ml-1 hidden h-3 w-3 shrink-0 text-slate-400 sm:block"
+              strokeWidth={1.5}
+            />
+
             <select
               aria-label="LLM Provider"
               value={providerId}
               onChange={(e) => onProviderChange(e.target.value)}
-              className="hidden sm:block max-w-[100px] rounded border border-transparent bg-transparent py-0.5 text-[11.5px] font-medium text-[#334155] focus:border-[#CBD5E1] focus:bg-white focus:outline-none"
+              className="max-w-[72px] shrink-0 bg-transparent py-0.5 pl-1 pr-0.5 text-[10.5px] font-medium text-slate-300 focus:text-slate-100 focus:outline-none sm:max-w-none sm:pl-0.5 sm:pr-1 sm:text-[11px]"
             >
               {PROVIDER_PRESETS.map((preset) => (
                 <option key={preset.id} value={preset.id}>
@@ -121,44 +129,47 @@ export function HeaderBar({
               ))}
             </select>
 
-            <span className="hidden sm:block h-4 w-px bg-[#E2E8F0]" aria-hidden="true" />
+            <span className="h-4 w-px shrink-0 bg-white/[0.08]" aria-hidden="true" />
 
             <input
               type="password"
               data-agent-check="key"
               value={draftKey}
               onChange={(e) => setDraftKey(e.target.value)}
-              placeholder="Optional BYOK key…"
+              placeholder="API key…"
               title={`Optional BYOK API key (${activePreset.label}: ${activePreset.keyPrefixHint})`}
               aria-label="API Key"
               autoComplete="off"
               spellCheck={false}
-              className="min-w-0 flex-1 bg-transparent px-1 font-mono text-[11px] sm:text-[11.5px] text-[#0F172A] placeholder:text-[#94A3B8] focus:outline-none lg:w-[152px]"
+              className="min-w-0 flex-1 bg-transparent px-1.5 font-mono text-[11px] text-slate-100 placeholder:text-[#8B95A5] focus:outline-none sm:px-2 lg:w-[144px]"
             />
+
+            {savedApiKey && (
+              <span
+                title="API key saved locally in this browser"
+                className="hidden shrink-0 items-center text-emerald-400 xl:inline-flex"
+              >
+                <Check className="h-3 w-3" strokeWidth={2} />
+              </span>
+            )}
 
             <button
               type="submit"
               data-agent-check="key-save"
-              className="shrink-0 rounded border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11px] sm:px-2.5 sm:text-[11.5px] font-medium text-[#0F172A] transition-colors hover:border-[#0F5C4D] hover:bg-[#ECFDF5] hover:text-[#0F5C4D] whitespace-nowrap"
+              className="shrink-0 rounded-full bg-white/[0.09] px-2.5 py-1 text-[11px] font-medium text-slate-100 whitespace-nowrap transition-colors hover:bg-emerald-500/25 hover:text-emerald-200"
             >
               Save Key
             </button>
           </form>
-
-          {savedApiKey && (
-            <span className="hidden xl:inline-flex items-center gap-1 rounded-full border border-[#A7F3D0] bg-[#ECFDF5] px-2 py-0.5 text-[10.5px] font-medium text-[#0F5C4D] whitespace-nowrap">
-              <CheckCircle2 className="h-3 w-3" strokeWidth={1.5} />
-              Key saved
-            </span>
-          )}
         </div>
 
-        {/* Right: Export Spec + Run/End Pipeline */}
-        <div className="order-2 flex items-center gap-1.5 sm:gap-2 shrink-0 lg:order-3">
+        {/* Right: Borderless ghost Export + single signature emerald primary CTA Run Pipeline */}
+        <div className="order-2 flex shrink-0 items-center gap-1.5 sm:gap-2 lg:order-3">
           <button
             type="button"
             onClick={onOpenExport}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1 sm:px-3 sm:py-1.5 text-[11.5px] sm:text-[12px] font-medium text-[#0F172A] transition-colors hover:bg-[#F8FAFC] whitespace-nowrap"
+            aria-label="Export Spec"
+            className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-[12px] font-medium text-slate-300 whitespace-nowrap transition-colors hover:bg-white/[0.06] hover:text-slate-100"
           >
             <Download className="h-3.5 w-3.5" strokeWidth={1.5} />
             <span className="hidden sm:inline">Export Spec</span>
@@ -169,12 +180,12 @@ export function HeaderBar({
             type="button"
             disabled={isRunning}
             onClick={onRunPipeline}
-            className="inline-flex items-center gap-1.5 rounded-md bg-[#0F5C4D] px-2.5 py-1 sm:px-3 sm:py-1.5 text-[11.5px] sm:text-[12px] font-medium text-white transition-colors hover:bg-[#0B473C] disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500 px-3.5 py-1.5 text-[12px] font-semibold text-slate-950 whitespace-nowrap shadow-[0_0_20px_-4px_rgba(16,185,129,0.55)] transition-all hover:bg-emerald-400 hover:shadow-[0_0_24px_-3px_rgba(16,185,129,0.7)] disabled:cursor-not-allowed disabled:opacity-65"
           >
             {isRunning ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.5} />
+              <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />
             ) : (
-              <Play className="h-3.5 w-3.5 fill-current" strokeWidth={1.5} />
+              <Play className="h-3 w-3 fill-current" strokeWidth={1.5} />
             )}
             {isRunning ? "Running..." : "Run Pipeline"}
           </button>
@@ -184,9 +195,9 @@ export function HeaderBar({
               type="button"
               onClick={onStopPipeline}
               aria-label="End current run"
-              className="inline-flex items-center gap-1.5 rounded-md border border-[#B91C1C] bg-[#FEF2F2] px-2.5 py-1 sm:py-1.5 text-[11.5px] sm:text-[12px] font-medium text-[#B91C1C] transition-colors hover:bg-[#FEE2E2] whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 rounded-full bg-rose-500/10 px-3 py-1.5 text-[12px] font-medium text-rose-300 whitespace-nowrap transition-colors hover:bg-rose-500/20 hover:text-rose-200"
             >
-              <Square className="h-3 w-3 fill-current" strokeWidth={1.5} />
+              <Square className="h-2.5 w-2.5 fill-current" strokeWidth={1.5} />
               End run
             </button>
           )}

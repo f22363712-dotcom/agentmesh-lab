@@ -1,17 +1,13 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
-  AlertTriangle,
-  Bot,
   ChevronDown,
   ChevronRight,
   Loader2,
   RotateCcw,
   Send,
   ShieldAlert,
-  User,
-  Wrench,
 } from "lucide-react";
-import type { ChatTranscriptItem, WorkbenchMode } from "../types/workbench";
+import { formatMs, type ChatTranscriptItem, type WorkbenchMode } from "../types/workbench";
 
 interface ChatConsentTabProps {
   messages: ChatTranscriptItem[];
@@ -63,66 +59,60 @@ export function ChatConsentTab({
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      {/* Compact mode banner */}
-      <div className="flex items-center justify-between border-b border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-[11px] text-[#475569]">
-        <span>
+    <div className="flex h-full min-h-0 flex-col bg-[#0A0D13]">
+      {/* Subtle unboxed status line */}
+      <div className="flex shrink-0 items-center justify-between border-b border-white/[0.05] px-4 py-2 font-mono text-[10px] text-[#8B95A5]">
+        <span className="truncate">
           {mode === "byok" && hasApiKey
-            ? `BYOK Live · ${providerLabel}`
+            ? `BYOK LIVE · ${providerLabel.toUpperCase()}`
             : mode === "byok" && !hasApiKey
-              ? "BYOK mode · enter an API key above"
-              : "Showcase mode · deterministic + live probe"}
+              ? "BYOK · ADD KEY ABOVE"
+              : "SHOWCASE · LIVE PROBE"}
         </span>
-        <span className="inline-flex items-center gap-1 text-[#B45309] font-medium">
+        <span className="inline-flex shrink-0 items-center gap-1 text-amber-400">
           <ShieldAlert className="h-3 w-3" strokeWidth={1.5} />
-          HITL gated
+          Approval required
         </span>
       </div>
 
-      {/* Transcript */}
-      <div className="flex-1 overflow-y-auto px-3 py-3 space-y-3">
+      {/* Borderless Cursor/Linear-style editorial stream */}
+      <div className="flex-1 space-y-5 overflow-y-auto px-4 py-4">
         {messages.map((msg) => {
           const isUser = msg.role === "user";
           return (
             <div
               key={msg.id}
-              className={`rounded-lg border p-2.5 text-[12.5px] leading-relaxed ${
+              className={`border-l-2 pl-3.5 text-[12.5px] leading-relaxed ${
                 isUser
-                  ? "ml-6 border-[#CBD5E1] bg-[#F8FAFC]"
+                  ? "border-slate-600/80 bg-white/[0.035] py-2 pr-3 rounded-r-md"
                   : msg.isError
-                    ? "mr-2 border-[#FECACA] bg-[#FEF2F2]"
-                    : "mr-2 border-[#E2E8F0] bg-white"
+                    ? "border-rose-500/80"
+                    : "border-emerald-500/70"
               }`}
             >
-              <div className="mb-1 flex items-center justify-between gap-2 text-[10.5px] font-medium text-[#64748B]">
-                <span className="inline-flex items-center gap-1">
-                  {isUser ? (
-                    <>
-                      <User className="h-3 w-3" strokeWidth={1.5} />
-                      You
-                    </>
-                  ) : msg.isError ? (
-                    <>
-                      <AlertTriangle className="h-3 w-3 text-[#B91C1C]" strokeWidth={1.5} />
-                      <span className="text-[#B91C1C]">Error</span>
-                    </>
-                  ) : (
-                    <>
-                      <Bot className="h-3 w-3 text-[#0F5C4D]" strokeWidth={1.5} />
-                      <span className="text-[#0F5C4D]">AgentMesh</span>
-                    </>
-                  )}
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <span
+                  className={`font-mono text-[10px] uppercase tracking-[0.12em] ${
+                    isUser
+                      ? "text-slate-400"
+                      : msg.isError
+                        ? "text-rose-400"
+                        : "text-emerald-400"
+                  }`}
+                >
+                  {isUser ? "You" : msg.isError ? "Error" : "AgentMesh"}
                 </span>
-                <span className="tabular-nums font-mono text-[10px]">
-                  {msg.mode === "byok" ? "BYOK" : "Showcase"} · {msg.timestamp}
+                <span className="tabular-nums font-mono text-[10px] text-[#8B95A5]">
+                  {msg.timestamp}
                 </span>
               </div>
 
               {/* Render exact verbatim text so conformance markers remain visible */}
-              <div className="whitespace-pre-wrap break-words text-[#0F172A]">{msg.text}</div>
+              <div className="whitespace-pre-wrap break-words text-slate-200">{msg.text}</div>
 
+              {/* Single-line monospace execution logs */}
               {msg.toolCalls && msg.toolCalls.length > 0 && (
-                <div className="mt-2 space-y-1">
+                <div className="mt-3 space-y-1">
                   {msg.toolCalls.map((tc) => {
                     const key = `${msg.id}-${tc.id}`;
                     const open = Boolean(expandedTools[key]);
@@ -131,61 +121,65 @@ export function ChatConsentTab({
                       typeof tc.auditFailCount === "number" &&
                       tc.auditFailCount > 0;
                     const statusLabel = hasAuditFail
-                      ? `${tc.auditFailCount} fail`
+                      ? `${tc.auditFailCount} FAIL`
                       : tc.status === "succeeded"
                         ? "OK"
                         : tc.status === "cancelled"
-                          ? "DENIED"
+                          ? "Denied"
                           : "ERR";
+                    const statusColor = hasAuditFail
+                      ? "text-rose-400"
+                      : tc.status === "succeeded"
+                        ? "text-emerald-400"
+                        : tc.status === "cancelled"
+                          ? "text-amber-400"
+                          : "text-rose-400";
+
                     return (
-                      <div
-                        key={key}
-                        className="rounded border border-[#E2E8F0] bg-[#F8FAFC] text-[11px]"
-                      >
+                      <div key={key} className="font-mono text-[10.5px]">
                         <button
                           type="button"
                           onClick={() => toggleTool(key)}
-                          className="flex w-full items-center justify-between gap-2 px-2 py-1 text-left hover:bg-[#F1F5F9]"
+                          className="flex w-full min-w-0 items-center gap-2 whitespace-nowrap rounded py-1 pr-1.5 text-left text-slate-400 transition-colors hover:bg-white/[0.04] hover:text-slate-200"
                         >
-                          <span className="flex min-w-0 items-center gap-1.5 font-mono text-[#334155]">
-                            {open ? (
-                              <ChevronDown className="h-3 w-3 shrink-0" strokeWidth={1.5} />
-                            ) : (
-                              <ChevronRight className="h-3 w-3 shrink-0" strokeWidth={1.5} />
-                            )}
-                            <Wrench className="h-3 w-3 shrink-0 text-[#64748B]" strokeWidth={1.5} />
-                            <span className="truncate">{tc.toolName}</span>
+                          {open ? (
+                            <ChevronDown className="h-3 w-3 shrink-0 text-[#8B95A5]" strokeWidth={1.5} />
+                          ) : (
+                            <ChevronRight className="h-3 w-3 shrink-0 text-[#8B95A5]" strokeWidth={1.5} />
+                          )}
+                          <span className="min-w-0 flex-1 truncate text-slate-200">
+                            {tc.toolName}
                           </span>
-                          <span className="flex shrink-0 items-center gap-1.5 tabular-nums font-mono text-[10px]">
-                            <span className="text-[#64748B]">{tc.latencyMs} ms</span>
-                            <span
-                              className={`rounded px-1 py-0.5 font-semibold ${
-                                hasAuditFail
-                                  ? "bg-[#FEF2F2] text-[#B91C1C]"
-                                  : tc.status === "succeeded"
-                                    ? "bg-[#ECFDF5] text-[#0F5C4D]"
-                                    : tc.status === "cancelled"
-                                      ? "bg-[#FFFBEB] text-[#B45309]"
-                                      : "bg-[#FEF2F2] text-[#B91C1C]"
-                              }`}
-                            >
-                              {statusLabel}
+                          {tc.effect === "irreversible" ? (
+                            <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[9px] uppercase text-amber-300">
+                              irreversible
                             </span>
+                          ) : (
+                            <span className="hidden shrink-0 text-[10px] text-[#8B95A5] sm:inline">
+                              {tc.effect}
+                            </span>
+                          )}
+                          <span className="shrink-0 tabular-nums text-[10px] text-[#8B95A5]">
+                            {formatMs(tc.latencyMs)}
+                          </span>
+                          <span className={`shrink-0 text-[10px] font-semibold ${statusColor}`}>
+                            {statusLabel}
                           </span>
                         </button>
                         {open && (
-                          <div className="border-t border-[#E2E8F0] px-2.5 py-2 font-mono text-[10.5px] text-[#475569] space-y-1">
+                          <div className="ml-4 mt-1 space-y-1 border-l border-white/[0.08] py-1 pl-3 text-[10.5px] text-slate-400">
                             <div>
-                              <span className="font-semibold text-[#334155]">effect:</span> {tc.effect}
+                              <span className="text-[#8B95A5]">effect:</span>{" "}
+                              <span className="text-slate-200">{tc.effect}</span>
                             </div>
                             <div className="break-words">
-                              <span className="font-semibold text-[#334155]">result:</span>{" "}
-                              {tc.resultSummary}
+                              <span className="text-[#8B95A5]">result:</span>{" "}
+                              <span className="text-slate-200">{tc.resultSummary}</span>
                             </div>
                             {tc.status === "cancelled" && (
-                              <div className="font-sans text-[10px] text-[#64748B]">
-                                Note: tool wire JSON returns{" "}
-                                <code className="font-mono text-[#334155]">
+                              <div className="font-sans text-[10px] text-[#8B95A5]">
+                                Wire JSON returns{" "}
+                                <code className="font-mono text-slate-200">
                                   {`{"status":"cancelled"}`}
                                 </code>{" "}
                                 per MVP Profile 0.3.
@@ -203,7 +197,7 @@ export function ChatConsentTab({
                 <button
                   type="button"
                   onClick={msg.onRecovery}
-                  className="mt-2 inline-flex items-center gap-1 rounded border border-[#CBD5E1] bg-white px-2 py-1 text-[11px] font-medium text-[#0F172A] hover:border-[#0F5C4D] hover:bg-[#ECFDF5] hover:text-[#0F5C4D]"
+                  className="mt-2.5 inline-flex items-center gap-1.5 rounded-md bg-white/[0.07] px-2.5 py-1 text-[11px] font-medium text-slate-200 transition-colors hover:bg-emerald-500/20 hover:text-emerald-200"
                 >
                   <RotateCcw className="h-3 w-3" strokeWidth={1.5} />
                   {msg.recoveryActionLabel}
@@ -213,27 +207,26 @@ export function ChatConsentTab({
           );
         })}
 
+        {/* Compact unboxed 3-step Welcome Strip */}
         {messages.length <= 1 && !isRunning && (
-          <div className="mr-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3 space-y-2">
-            <div className="text-[10.5px] font-semibold uppercase tracking-wide text-[#475569]">
-              Quick Start Workflow
-            </div>
-            <div className="space-y-1.5 text-[11.5px] text-[#334155]">
+          <div className="pt-2">
+            <div className="spec-label mb-2">Quick Start</div>
+            <div className="divide-y divide-white/[0.05]">
               {[
                 {
-                  step: "1",
+                  step: "01",
                   title: "Inspect peer",
                   desc: "Check live manifest, CORS, and latency",
                   prompt: "Inspect Policy Sentinel",
                 },
                 {
-                  step: "2",
+                  step: "02",
                   title: "Run cross-site flow",
                   desc: "Scrub private fields and hit consent gate",
                   prompt: "Dispatch peer review",
                 },
                 {
-                  step: "3",
+                  step: "03",
                   title: "Approve & diff",
                   desc: "Compare node steps and latency deltas",
                   prompt: "Compare latest traces",
@@ -243,16 +236,21 @@ export function ChatConsentTab({
                   key={item.step}
                   type="button"
                   onClick={() => onSendPrompt(item.prompt)}
-                  className="flex w-full items-center gap-2.5 rounded-md border border-[#E2E8F0] bg-white px-2.5 py-2 text-left transition-colors hover:border-[#0F5C4D] hover:bg-[#ECFDF5]/40"
+                  className="group flex w-full items-start gap-3 py-2.5 text-left transition-colors hover:bg-white/[0.025] -mx-1.5 px-1.5 rounded-md"
                 >
-                  <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-[#A7F3D0] bg-[#ECFDF5] font-mono text-[10px] font-semibold text-[#0F5C4D]">
+                  <span className="mt-0.5 font-mono text-[10.5px] font-semibold text-emerald-400">
                     {item.step}
                   </span>
                   <span className="min-w-0 flex-1">
-                    <span className="block font-medium text-[#0F172A]">{item.title}</span>
-                    <span className="block text-[10.5px] text-[#64748B]">{item.desc}</span>
+                    <span className="block text-[12.5px] font-medium text-slate-200 group-hover:text-white">
+                      {item.title}
+                    </span>
+                    <span className="block text-[11px] text-[#8B95A5]">{item.desc}</span>
                   </span>
-                  <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#94A3B8]" strokeWidth={1.5} />
+                  <ChevronRight
+                    className="mt-1 h-3.5 w-3.5 shrink-0 text-[#8B95A5] transition-transform group-hover:translate-x-0.5 group-hover:text-emerald-400"
+                    strokeWidth={1.5}
+                  />
                 </button>
               ))}
             </div>
@@ -260,25 +258,25 @@ export function ChatConsentTab({
         )}
 
         {isRunning && (
-          <div className="flex items-center gap-2 rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-[12px] text-[#475569]">
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-[#0F5C4D]" strokeWidth={1.5} />
-            Running orchestrator turn...
+          <div className="flex items-center gap-2 border-l-2 border-emerald-500/70 pl-3.5 text-[12px] text-emerald-300">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.5} />
+            Running orchestrator turn…
           </div>
         )}
 
         <div ref={bottomRef} />
       </div>
 
-      {/* Quick prompt chips (shown when transcript is short) */}
+      {/* Subtle obsidian hairline quick-prompt chips */}
       {messages.length <= 2 && (
-        <div className="flex flex-wrap gap-1.5 border-t border-[#F1F5F9] bg-white px-3 pt-2">
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-t border-white/[0.05] px-4 pt-2.5 pb-1">
           {SAMPLE_PROMPTS.map((sample) => (
             <button
               key={sample}
               type="button"
               disabled={isRunning}
               onClick={() => onSendPrompt(sample)}
-              className="rounded-full border border-[#CBD5E1] bg-[#F8FAFC] px-2.5 py-1 text-[11px] font-medium text-[#334155] transition-colors hover:border-[#0F5C4D] hover:bg-[#ECFDF5] hover:text-[#0F5C4D] disabled:opacity-50"
+              className="rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[11px] font-medium text-slate-300 transition hover:bg-white/[0.07] hover:text-emerald-200 disabled:opacity-40"
             >
               {sample}
             </button>
@@ -286,33 +284,33 @@ export function ChatConsentTab({
         </div>
       )}
 
-      {/* Composer */}
-      <div className="border-t border-[#E2E8F0] bg-white p-3">
-        <div className="flex items-end gap-2">
+      {/* Recessed .obsidian-well bottom composer */}
+      <div className="shrink-0 px-3.5 pb-3.5 pt-2">
+        <div className="obsidian-well flex items-end gap-2 rounded-xl p-2">
           <textarea
             data-agent-check="input"
             rows={2}
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder="Ask AgentMesh to audit a peer, dispatch review, or compare traces..."
+            placeholder="Audit a peer, dispatch review, or compare traces…"
             aria-label="Message AgentMesh Lab"
-            className="flex-1 resize-none rounded-md border border-[#CBD5E1] bg-[#F8FAFC] px-2.5 py-2 text-[12.5px] text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#0F5C4D] focus:bg-white focus:outline-none"
+            className="min-w-0 flex-1 resize-none bg-transparent px-1.5 py-1 text-[12.5px] leading-snug text-slate-100 placeholder:text-[#8B95A5] focus:outline-none"
           />
           <button
             type="button"
             data-agent-check="send"
             disabled={isRunning || !input.trim()}
             onClick={submitMessage}
-            className="inline-flex h-[42px] shrink-0 items-center justify-center gap-1.5 rounded-md bg-[#0F5C4D] px-3.5 text-[12px] font-medium text-white transition-colors hover:bg-[#0B473C] disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-600"
+            className="inline-flex h-[34px] shrink-0 items-center justify-center gap-1.5 rounded-lg bg-emerald-500 px-3 text-[12px] font-semibold text-slate-950 shadow-[0_0_16px_-4px_rgba(16,185,129,0.5)] transition-all hover:bg-emerald-400 disabled:cursor-not-allowed disabled:bg-white/[0.06] disabled:text-slate-400 disabled:shadow-none"
           >
-            <Send className="h-3.5 w-3.5" strokeWidth={1.5} />
+            <Send className="h-3.5 w-3.5" strokeWidth={1.8} />
             Send
           </button>
         </div>
-        <div className="mt-1.5 flex items-center justify-between text-[10.5px] text-[#64748B]">
-          <span>Enter or Ctrl/⌘+Enter · Shift+Enter newline</span>
-          <span className="font-mono">6 live tools</span>
+        <div className="mt-1.5 flex items-center justify-between px-1 font-mono text-[9.5px] uppercase tracking-[0.08em] text-[#8B95A5]">
+          <span className="hidden md:inline">Enter to send · Shift+Enter newline</span>
+          <span className="ml-auto md:ml-0">6 live tools</span>
         </div>
       </div>
     </div>

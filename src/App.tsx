@@ -40,8 +40,8 @@ import {
 import {
   buildPresetGraph,
   BYOK_STORAGE_KEY,
-  CANVAS_PRESETS,
   extractHostname,
+  formatMs,
   getNodePositionForIndex,
   resolveAbsoluteManifestUrl,
   totalAuditLatencyMs,
@@ -175,6 +175,7 @@ export function App() {
   const [isRunning, setIsRunning] = useState(false);
   const [elapsedMs, setElapsedMs] = useState(0);
   const [lastRunDurationMs, setLastRunDurationMs] = useState<number | null>(null);
+  const [lastRunPresetId, setLastRunPresetId] = useState<CanvasPresetId | null>(null);
   const runAbortRef = useRef<AbortController | null>(null);
 
   const [exportOpen, setExportOpen] = useState(false);
@@ -607,7 +608,8 @@ export function App() {
       return prevA || snapshot.id;
     });
     setLastRunDurationMs(snapshot.totalDurationMs);
-  }, []);
+    setLastRunPresetId(canvasPreset);
+  }, [canvasPreset]);
 
   // Save BYOK key (accept any non-empty key, switch mode cleanly to BYOK Live LLM)
   const handleSaveKey = useCallback(
@@ -676,23 +678,25 @@ export function App() {
     return [
       {
         name: "website_inspect_site_manifest",
-        description: "Fetch and audit an agent-manifest.json and its declared network file.",
+        description: `Fetch and audit an agent-manifest.json and its declared network file. Omit url or pass "${resolveAbsoluteManifestUrl("./agent-manifest.json")}" to inspect AgentMesh Lab itself; pass a real HTTPS peer URL otherwise.`,
         effect: "read",
         parameters: {
           type: "object",
-          properties: { url: { type: "string", description: "Target HTTPS manifest URL." } },
+          properties: { url: { type: "string", description: "Target HTTPS manifest URL (omit to inspect AgentMesh Lab's own manifest)." } },
           additionalProperties: false,
         },
         execute: async (args) => {
           const target =
             typeof args.url === "string" && args.url.trim()
               ? args.url.trim()
-              : resolveAbsoluteManifestUrl(COMPANION_POLICY_SENTINEL.manifestUrl);
-          const report = await runAuditForTarget("inspected_peer", extractHostname(target), target, {
+              : resolveAbsoluteManifestUrl("./agent-manifest.json");
+          const peerId = target.includes("policy-sentinel") ? "policy_sentinel" : "inspected_peer";
+          const report = await runAuditForTarget(peerId, extractHostname(target), target, {
             switchTab: false,
           });
           return report
             ? {
+                url: target,
                 verdict: report.verdict,
                 passCount: report.passCount,
                 warnCount: report.warnCount,
@@ -848,19 +852,31 @@ export function App() {
       );
 
       const tStart = performance.now();
-      const presetMeta = CANVAS_PRESETS.find((p) => p.id === canvasPreset) ?? CANVAS_PRESETS[0];
-      const targetPeer =
-        VERIFIED_PEERS.find((p) => p.id === presetMeta.primaryPeerId) ??
-        VERIFIED_PEERS.find((p) => p.id === "agent_customs")!;
+      const canvasNodeInputs = nodes.map((n) => ({
+        id: n.id,
+        label: n.data.label,
+        kind: n.data.kind,
+        manifestUrl: n.data.manifestUrl,
+      }));
+      const canvasEdgeInputs = edges.map((e) => ({
+        source: e.source,
+        target: e.target,
+      }));
+      const peerNodeIds = new Set(
+        nodes.filter((n) => n.id !== "mesh_orchestrator" && n.data.kind === "peer").map((n) => n.id),
+      );
+      const firstPeer = nodes.find((n) => n.id !== "mesh_orchestrator" && n.data.kind === "peer");
+      const targetPeerId = firstPeer?.id ?? "policy_sentinel";
 
       try {
         const snapshot = await runShowcasePipeline({
           prompt: promptText,
           consentGate: consentGateRef.current!,
-          targetPeerUrl: targetPeer.manifestUrl,
+          canvasNodes: canvasNodeInputs,
+          canvasEdges: canvasEdgeInputs,
           candidatePayload: {
-            selected_peer_id: targetPeer.id,
-            last_audit_summary: "MVP Profile 0.3 conformance check ready",
+            selected_peer_id: targetPeerId,
+            last_audit_summary: `Canvas audit (${nodes.length} sites / ${edges.length} links)`,
             active_node_count: nodes.length,
             internal_draft_note: "Private workbench draft note (stripped)",
             operator_email: "ops@example.com",
@@ -870,9 +886,11 @@ export function App() {
             "last_audit_summary",
             "active_node_count",
           ],
-          onAuditReport: (peerUrl, report, totalMs) => {
-            const matchedPeer = VERIFIED_PEERS.find((p) => p.manifestUrl === peerUrl);
-            const peerKey = matchedPeer?.id ?? targetPeer.id;
+          onAuditReport: (peerUrl, report, totalMs, peerId) => {
+            const matchedPeer =
+              (peerId ? nodes.find((n) => n.id === peerId) : undefined) ??
+              VERIFIED_PEERS.find((p) => p.manifestUrl === peerUrl);
+            const peerKey = peerId ?? matchedPeer?.id ?? targetPeerId;
             probedStatsRef.current = {
               ...probedStatsRef.current,
               [peerKey]: { report, totalMs },
@@ -899,20 +917,20 @@ export function App() {
           },
           onNodeStatus: (nodeId, status, note) => {
             const elapsed = Math.max(1, Math.round(performance.now() - tStart));
-            if (nodeId === "policy_sentinel") {
+            if (peerNodeIds.has(nodeId)) {
               updateNodeStatus(
-                "policy_sentinel",
+                nodeId,
                 status,
                 note,
-                status === "done" || status === "cancelled" ? elapsed : undefined,
+                status === "done" || status === "cancelled" || status === "error"
+                  ? elapsed
+                  : undefined,
               );
-            } else if (nodeId === "spec_auditor") {
-              updateNodeStatus(targetPeer.id, status, note, status === "done" ? elapsed : undefined);
-              updateNodeStatus("mesh_orchestrator", status, note, undefined);
             } else if (
               nodeId === "mesh_orchestrator" ||
               nodeId === "composer_planner" ||
-              nodeId === "regression_analyst"
+              nodeId === "regression_analyst" ||
+              nodeId === "spec_auditor"
             ) {
               updateNodeStatus(
                 "mesh_orchestrator",
@@ -924,36 +942,49 @@ export function App() {
           },
         });
 
-        // Update exact node latencies from trace (keeping auditLatencyMs distinct)
-        const orchTrace = snapshot.nodeTraces.find((t) => t.nodeId === "mesh_orchestrator");
-        const audTrace = snapshot.nodeTraces.find((t) => t.nodeId === "spec_auditor");
-        const sentTrace = snapshot.nodeTraces.find((t) => t.nodeId === "policy_sentinel");
-
-        const auditFailCount = audTrace?.toolCalls[0]?.auditFailCount;
+        // Update exact node latencies & statuses from trace (keeping auditLatencyMs distinct)
+        const traceByNode = new Map(snapshot.nodeTraces.map((t) => [t.nodeId, t]));
+        const audTrace = traceByNode.get("spec_auditor");
+        const auditFailByPeer = new Map<string, number>();
+        if (audTrace) {
+          for (const tc of audTrace.toolCalls) {
+            const pid = typeof tc.args.peerId === "string" ? tc.args.peerId : undefined;
+            if (pid && typeof tc.auditFailCount === "number") {
+              auditFailByPeer.set(pid, tc.auditFailCount);
+            }
+          }
+        }
+        const auditLatencyByPeer = new Map<string, number>();
+        if (audTrace) {
+          for (const tc of audTrace.toolCalls) {
+            const pid = typeof tc.args.peerId === "string" ? tc.args.peerId : undefined;
+            if (pid) auditLatencyByPeer.set(pid, tc.latencyMs);
+          }
+        }
 
         setNodes((prev) =>
           prev.map((n) => {
-            if (n.id === "mesh_orchestrator" && orchTrace) {
-              return {
-                ...n,
-                data: { ...n.data, status: orchTrace.status, latencyMs: orchTrace.latencyMs },
-              };
-            }
-            if (n.id === targetPeer.id && audTrace) {
+            const nodeTrace = traceByNode.get(n.id);
+            if (nodeTrace) {
+              const failCount = auditFailByPeer.get(n.id);
               return {
                 ...n,
                 data: {
                   ...n.data,
-                  status: audTrace.status,
-                  latencyMs: audTrace.latencyMs,
-                  ...(auditFailCount !== undefined ? { failCount: auditFailCount } : {}),
+                  status: nodeTrace.status,
+                  latencyMs: nodeTrace.latencyMs,
+                  ...(failCount !== undefined ? { failCount } : {}),
                 },
               };
             }
-            if (n.id === "policy_sentinel" && sentTrace) {
+            if (auditLatencyByPeer.has(n.id)) {
+              const failCount = auditFailByPeer.get(n.id);
               return {
                 ...n,
-                data: { ...n.data, status: sentTrace.status, latencyMs: sentTrace.latencyMs },
+                data: {
+                  ...n.data,
+                  ...(failCount !== undefined ? { failCount } : {}),
+                },
               };
             }
             return n;
@@ -986,10 +1017,10 @@ export function App() {
     },
     [
       appendMessage,
-      canvasPreset,
+      edges,
       handleUsePolicySentinel,
       isRunning,
-      nodes.length,
+      nodes,
       recordTraceSnapshot,
       setNodes,
       updateNodeStatus,
@@ -1107,7 +1138,7 @@ export function App() {
             appendMessage({
               role: "assistant",
               mode: "showcase",
-              text: `Policy Sentinel audit complete: ${rep.verdict} (${rep.passCount} PASS, ${rep.warnCount} WARN, ${rep.failCount} FAIL, ${totalAuditLatencyMs(rep)} ms).`,
+              text: `Policy Sentinel audit complete: ${rep.verdict} (${rep.passCount} PASS, ${rep.warnCount} WARN, ${rep.failCount} FAIL, ${formatMs(totalAuditLatencyMs(rep))}).`,
             });
           }
         });
@@ -1141,14 +1172,17 @@ export function App() {
   );
 
   const handleRunPipeline = useCallback(() => {
-    const presetMeta = CANVAS_PRESETS.find((p) => p.id === canvasPreset) ?? CANVAS_PRESETS[0];
-    const targetPeer =
-      VERIFIED_PEERS.find((p) => p.id === presetMeta.primaryPeerId) ??
-      VERIFIED_PEERS.find((p) => p.id === "agent_customs")!;
+    const peerNames = nodes
+      .filter((n) => n.id !== "mesh_orchestrator" && n.data.kind === "peer")
+      .map((n) => n.data.label);
+    const summary =
+      peerNames.length > 0
+        ? peerNames.join(", ")
+        : "active canvas peers";
     void executeShowcaseRun(
-      `Audit ${targetPeer.name} and request Policy Sentinel compliance screening.`,
+      `Audit ${nodes.length} canvas sites (${summary}) and request compliance dispatch.`,
     );
-  }, [canvasPreset, executeShowcaseRun]);
+  }, [executeShowcaseRun, nodes]);
 
   const handleStopPipeline = useCallback(() => {
     runAbortRef.current?.abort();
@@ -1189,7 +1223,7 @@ export function App() {
   const canvasNodeIds = useMemo(() => new Set(nodes.map((n) => n.id)), [nodes]);
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-[#F7F8FA] text-[#0F172A]">
+    <div className="surface-grain flex h-full min-h-0 flex-col bg-[#06080C] text-[#F1F5F9]">
       <HeaderBar
         mode={mode}
         onModeChange={setMode}
@@ -1203,48 +1237,13 @@ export function App() {
         onOpenExport={() => setExportOpen(true)}
       />
 
-      {/* Mobile navigation bar (< lg) */}
-      <nav
-        aria-label="Workbench views"
-        className="flex shrink-0 border-b border-[#E2E8F0] bg-white lg:hidden overflow-x-auto"
-      >
-        {(
-          [
-            ["peers", "Peers", Users],
-            ["canvas", "Canvas", Network],
-            ["chat", "Chat", MessageSquare],
-            ["audit", "Audit", ScanSearch],
-            ["traces", "Traces", GitCompare],
-          ] as Array<[MobilePane, string, typeof Users]>
-        ).map(([id, label, Icon]) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => {
-              setMobilePane(id);
-              if (id === "chat" || id === "audit" || id === "traces") {
-                setActiveTab(id);
-              }
-            }}
-            className={`flex flex-1 min-w-[68px] items-center justify-center gap-1 border-b-2 px-2 py-2 text-[11.5px] font-medium whitespace-nowrap transition-colors ${
-              mobilePane === id
-                ? "border-[#0F5C4D] text-[#0F5C4D] bg-[#ECFDF5]/40"
-                : "border-transparent text-[#64748B]"
-            }`}
-          >
-            <Icon className="h-3.5 w-3.5" strokeWidth={1.5} />
-            {label}
-          </button>
-        ))}
-      </nav>
-
       {/* Three-column main workbench */}
       <main className="flex min-h-0 flex-1 overflow-hidden">
         {/* Left column: Peer Registry */}
         <div
           className={`${
             mobilePane === "peers" ? "flex w-full" : "hidden"
-          } lg:flex lg:w-[248px] xl:w-[252px] lg:shrink-0 h-full min-h-0`}
+          } h-full min-h-0 lg:flex lg:w-[264px] lg:shrink-0`}
         >
           <PeerSidebar
             peers={peers}
@@ -1266,7 +1265,7 @@ export function App() {
         <div
           className={`${
             mobilePane === "canvas" ? "flex flex-1" : "hidden"
-          } lg:flex lg:flex-1 h-full min-h-0 min-w-0`}
+          } h-full min-h-0 min-w-0 lg:flex lg:flex-1`}
         >
           <MeshCanvas
             nodes={hydratedNodes}
@@ -1281,9 +1280,12 @@ export function App() {
             onSelectNode={setSelectedNodeId}
             onResetLayout={handleResetLayout}
             isRunning={isRunning}
-            lastRunDurationMs={lastRunDurationMs}
-            latestRunConsentCount={traces[0]?.consentEvents.length ?? 0}
+            lastRunDurationMs={lastRunPresetId === canvasPreset ? lastRunDurationMs : null}
+            latestRunConsentCount={
+              lastRunPresetId === canvasPreset ? (traces[0]?.consentEvents.length ?? 0) : 0
+            }
             elapsedMs={elapsedMs}
+            mode={mode}
           />
         </div>
 
@@ -1293,31 +1295,41 @@ export function App() {
             mobilePane === "chat" || mobilePane === "audit" || mobilePane === "traces"
               ? "flex w-full"
               : "hidden"
-          } lg:flex lg:w-[364px] xl:w-[376px] lg:shrink-0 h-full min-h-0 flex-col border-l border-[#E2E8F0] bg-white`}
+          } h-full min-h-0 flex-col border-l border-white/[0.065] bg-[#0A0D13] lg:flex lg:w-[388px] lg:shrink-0`}
         >
-          {/* Desktop tab bar */}
-          <div className="hidden lg:flex shrink-0 border-b border-[#E2E8F0] bg-[#F8FAFC] px-2 pt-2 gap-1">
+          {/* Desktop minimalist underline tab bar */}
+          <div className="hidden shrink-0 items-center border-b border-white/[0.07] px-2 lg:flex">
             {(
               [
                 ["chat", "Chat & Consent", MessageSquare],
                 ["audit", "Audit & Latency", ScanSearch],
                 ["traces", "Traces & Diff", GitCompare],
               ] as Array<[InspectorTab, string, typeof MessageSquare]>
-            ).map(([id, label, Icon]) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setActiveTab(id)}
-                className={`flex flex-1 items-center justify-center gap-1.5 rounded-t-md border-x border-t px-2 py-2 text-[11.5px] font-medium whitespace-nowrap transition-colors ${
-                  activeTab === id
-                    ? "border-[#E2E8F0] bg-white text-[#0F5C4D] -mb-px pb-[9px]"
-                    : "border-transparent text-[#64748B] hover:text-[#0F172A]"
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" strokeWidth={1.5} />
-                {label}
-              </button>
-            ))}
+            ).map(([id, label, Icon]) => {
+              const active = activeTab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setActiveTab(id)}
+                  className={`relative flex flex-1 items-center justify-center gap-1.5 px-2 py-3 text-[11.5px] font-medium whitespace-nowrap transition-colors ${
+                    active ? "text-slate-50" : "text-[#8B95A5] hover:text-slate-200"
+                  }`}
+                >
+                  <Icon
+                    className={`h-3.5 w-3.5 ${active ? "text-emerald-400" : ""}`}
+                    strokeWidth={1.5}
+                  />
+                  {label}
+                  {active && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute inset-x-3 bottom-0 h-[2px] rounded-t-full bg-emerald-400 shadow-[0_0_10px_rgba(16,185,129,0.75)]"
+                    />
+                  )}
+                </button>
+              );
+            })}
           </div>
 
           <div className="flex-1 min-h-0">
@@ -1362,6 +1374,48 @@ export function App() {
           </div>
         </aside>
       </main>
+
+      {/* Mobile bottom tab bar (< lg) */}
+      <nav
+        aria-label="Workbench views"
+        className="flex shrink-0 border-t border-white/[0.07] bg-[#0A0D13]/90 backdrop-blur-xl lg:hidden"
+      >
+        {(
+          [
+            ["peers", "Peers", Users],
+            ["canvas", "Canvas", Network],
+            ["chat", "Chat", MessageSquare],
+            ["audit", "Audit", ScanSearch],
+            ["traces", "Traces", GitCompare],
+          ] as Array<[MobilePane, string, typeof Users]>
+        ).map(([id, label, Icon]) => {
+          const active = mobilePane === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => {
+                setMobilePane(id);
+                if (id === "chat" || id === "audit" || id === "traces") {
+                  setActiveTab(id);
+                }
+              }}
+              className={`relative flex flex-1 flex-col items-center justify-center gap-1 py-2 text-[10.5px] font-medium whitespace-nowrap transition-colors ${
+                active ? "text-emerald-300" : "text-[#8B95A5] hover:text-slate-200"
+              }`}
+            >
+              {active && (
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-x-4 top-0 h-[1.5px] rounded-b-full bg-emerald-400"
+                />
+              )}
+              <Icon className="h-4 w-4" strokeWidth={1.5} />
+              {label}
+            </button>
+          );
+        })}
+      </nav>
 
       {/* Semantic HITL Cross-Site Consent Modal */}
       <ConsentModal
