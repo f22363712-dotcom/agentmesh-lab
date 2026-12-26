@@ -1031,7 +1031,7 @@ export function App() {
             selected_peer_id: targetPeerId,
             last_audit_summary: `Canvas audit (${nodes.length} sites / ${edges.length} links)`,
             active_node_count: nodes.length,
-            internal_draft_note: "Private workbench draft note (stripped)",
+            internal_draft_note: "Private workbench draft note",
             operator_email: "ops-demo@example.invalid",
           },
           allowedFields: runOptions?.allowedFields ?? [
@@ -1341,7 +1341,7 @@ export function App() {
           operator_email: "ops-demo@example.invalid",
           operator_phone: "+8613800138000",
           card_number: 4111222233334444,
-          internal_draft_note: "Confidential draft memo (unlisted)",
+          internal_draft_note: "Confidential draft memo",
         },
         allowedFields: [
           "selected_peer_id",
