@@ -727,6 +727,58 @@ describe("agentRuntime", () => {
     expect(snap.nodeTraces.find((t) => t.nodeId === "policy_sentinel")?.humanWaitMs ?? 0).toBeGreaterThanOrEqual(40);
   });
 
+  it("cascades Denied -> Skipped on 2-hop Ecosystem Mesh while independent sibling finishes Done", async () => {
+    const fetchedUrls: string[] = [];
+    const mockFetch: typeof fetch = async (input) => {
+      fetchedUrls.push(String(input));
+      if (String(input).endsWith("agent-manifest.json")) {
+        return new Response(
+          JSON.stringify({
+            brand: "Ecosystem Peer",
+            networks: [{ name: "ep", front_man: "a", hocon: "./ep.network.json" }],
+            llm_router: { base_url: "https://api.otari.ai/api/v1", mock: false },
+            peer_policy: { mode: "closed" },
+          }),
+          { status: 200, headers: { "Access-Control-Allow-Origin": "*" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({ tools: [{ name: "a", instructions: "ok", tools: [] }] }),
+        { status: 200, headers: { "Access-Control-Allow-Origin": "*" } },
+      );
+    };
+
+    const gate = new ConsentGate();
+    const unsub = gate.subscribe((pending) => {
+      if (pending.length > 0) gate.decide(pending[0].id, "denied");
+    });
+
+    const snap = await runShowcasePipeline({
+      prompt: "Ecosystem cascade check",
+      consentGate: gate,
+      fetchImpl: mockFetch,
+      canvasNodes: [
+        { id: "mesh_orchestrator", label: "AgentMesh Orchestrator", kind: "agent", manifestUrl: "./agent-manifest.json" },
+        { id: "policy_sentinel", label: "Policy Sentinel", kind: "peer", manifestUrl: "https://example.org/ps/agent-manifest.json" },
+        { id: "agent_customs", label: "Agent Customs", kind: "peer", manifestUrl: "https://example.org/ac/agent-manifest.json" },
+        { id: "nanda_seal_verifier", label: "NandaSeal Trust Studio", kind: "peer", manifestUrl: "https://example.org/ns/agent-manifest.json" },
+      ],
+      canvasEdges: [
+        { source: "mesh_orchestrator", target: "policy_sentinel" },
+        { source: "policy_sentinel", target: "agent_customs" },
+        { source: "mesh_orchestrator", target: "nanda_seal_verifier" },
+      ],
+    });
+    unsub();
+
+    expect(snap.nodeTraces.find((t) => t.nodeId === "policy_sentinel")?.status).toBe("cancelled");
+    expect(snap.nodeTraces.find((t) => t.nodeId === "agent_customs")?.status).toBe("skipped");
+    expect(snap.nodeTraces.find((t) => t.nodeId === "agent_customs")?.outputText).toContain("Blocked by upstream Policy Sentinel");
+    expect(snap.nodeTraces.find((t) => t.nodeId === "nanda_seal_verifier")?.status).toBe("done");
+    expect(fetchedUrls.some((u) => u.includes("/ac/"))).toBe(false);
+    expect(fetchedUrls.some((u) => u.includes("/ns/"))).toBe(true);
+  });
+
   it("terminates cleanly on cyclic DAG edges without infinite loops", async () => {
     const mockFetch: typeof fetch = async () =>
       new Response(JSON.stringify({}), { status: 404 });

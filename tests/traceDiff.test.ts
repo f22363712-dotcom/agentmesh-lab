@@ -123,6 +123,33 @@ describe("traceDiff", () => {
     expect(diff.outputDiff.some((l) => l.kind === "added" && l.text === "line 2 modified")).toBe(true);
   });
 
+  it("computes exact machineDurationDeltaMs separately from wall-clock totalDurationMs", () => {
+    const runA = makeSnapshot({
+      id: "run-machine-a",
+      totalDurationMs: 8210,
+      machineDurationMs: 2322,
+      humanWaitMs: 5888,
+      status: "completed",
+    });
+    const runB = makeSnapshot({
+      id: "run-machine-b",
+      totalDurationMs: 775,
+      machineDurationMs: 244,
+      humanWaitMs: 531,
+      status: "cancelled",
+    });
+
+    const diff = computeTraceDiff(runA, runB);
+    expect(diff.machineDurationAMs).toBe(2322);
+    expect(diff.machineDurationBMs).toBe(244);
+    expect(diff.machineDurationDeltaMs).toBe(-2078);
+    expect(diff.humanWaitAMs).toBe(5888);
+    expect(diff.humanWaitBMs).toBe(531);
+    expect(diff.humanWaitDeltaMs).toBe(-5357);
+    expect(diff.summary).toContain("-2078ms");
+    expect(diff.totalDurationDeltaMs).toBe(-7435);
+  });
+
   it("handles identical lines cleanly in computeLineDiff", () => {
     const lines = computeLineDiff("a\nb", "a\nb");
     expect(lines.every((l) => l.kind === "same")).toBe(true);

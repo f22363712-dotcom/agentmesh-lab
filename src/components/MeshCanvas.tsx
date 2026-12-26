@@ -8,6 +8,7 @@ import {
   getBezierPath,
   MarkerType,
   MiniMap,
+  Position,
   ReactFlow,
   useReactFlow,
   type EdgeProps,
@@ -40,15 +41,40 @@ function LabeledMeshEdge({
   style,
   markerEnd,
 }: EdgeProps<MeshFlowEdge>) {
-  const [edgePath, labelX, labelY] = getBezierPath({
-    sourceX,
-    sourceY,
-    sourcePosition,
-    targetX,
-    targetY,
-    targetPosition,
-    curvature: 0.28,
-  });
+  const isLeftBus = sourcePosition === Position.Left && targetPosition === Position.Left;
+  let edgePath = "";
+  let labelX = 0;
+  let labelY = 0;
+
+  if (isLeftBus) {
+    // Route cleanly through a staggered Left Vertical Bus Gutter so edges never occlude middle cards.
+    const dy = Math.abs(targetY - sourceY);
+    const laneOffset = dy > 380 ? 34 : dy > 180 ? 22 : 10;
+    const busX = Math.min(sourceX, targetX) - 18 - laneOffset;
+    const r = 8;
+    const dir = targetY >= sourceY ? 1 : -1;
+    edgePath = [
+      `M ${sourceX} ${sourceY}`,
+      `L ${busX + r} ${sourceY}`,
+      `Q ${busX} ${sourceY} ${busX} ${sourceY + dir * r}`,
+      `L ${busX} ${targetY - dir * r}`,
+      `Q ${busX} ${targetY} ${busX + r} ${targetY}`,
+      `L ${targetX} ${targetY}`,
+    ].join(" ");
+    // Position pill in the clear vertical gap directly above the target card.
+    labelX = targetX + 128;
+    labelY = targetY - 40;
+  } else {
+    [edgePath, labelX, labelY] = getBezierPath({
+      sourceX,
+      sourceY,
+      sourcePosition,
+      targetX,
+      targetY,
+      targetPosition,
+      curvature: 0.28,
+    });
+  }
 
   const tooltip = data?.fullFields ?? (typeof label === "string" ? label : undefined);
   const edgeState = data?.edgeState ?? "idle";
@@ -103,9 +129,9 @@ function FlowViewportSync({
   useEffect(() => {
     const id = window.requestAnimationFrame(() => {
       void fitView({
-        padding: orientation === "vertical" ? 0.16 : 0.18,
-        minZoom: orientation === "vertical" ? 0.62 : 0.78,
-        maxZoom: orientation === "vertical" ? 1 : 1.12,
+        padding: orientation === "vertical" ? 0.14 : 0.12,
+        minZoom: orientation === "vertical" ? 0.56 : 0.62,
+        maxZoom: orientation === "vertical" ? 0.96 : 1.12,
         duration: 180,
       });
     });
@@ -357,9 +383,9 @@ export function MeshCanvas({
           onPaneClick={() => onSelectNode(null)}
           fitView
           fitViewOptions={{
-            padding: orientation === "vertical" ? 0.16 : 0.18,
-            minZoom: orientation === "vertical" ? 0.62 : 0.78,
-            maxZoom: orientation === "vertical" ? 1 : 1.12,
+            padding: orientation === "vertical" ? 0.14 : 0.12,
+            minZoom: orientation === "vertical" ? 0.56 : 0.62,
+            maxZoom: orientation === "vertical" ? 0.96 : 1.12,
           }}
           minZoom={0.45}
           maxZoom={1.6}

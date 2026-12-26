@@ -215,8 +215,8 @@ export function App() {
         setNodes((curr) =>
           curr.map((n, idx) => ({
             ...n,
-            sourcePosition: isVert ? Position.Bottom : Position.Right,
-            targetPosition: isVert ? Position.Top : Position.Left,
+            sourcePosition: isVert ? Position.Left : Position.Right,
+            targetPosition: Position.Left,
             position: getNodePositionForIndex(idx, next),
             data: { ...n.data, orientation: next },
           })),
@@ -378,8 +378,8 @@ export function App() {
               {
                 id: customId,
                 type: "agentNode",
-                sourcePosition: orientation === "vertical" ? Position.Bottom : Position.Right,
-                targetPosition: orientation === "vertical" ? Position.Top : Position.Left,
+                sourcePosition: orientation === "vertical" ? Position.Left : Position.Right,
+                targetPosition: Position.Left,
                 position: getNodePositionForIndex(offset, orientation),
                 data: {
                   label: siteName,
@@ -449,8 +449,8 @@ export function App() {
           {
             id: peer.id,
             type: "agentNode",
-            sourcePosition: orientation === "vertical" ? Position.Bottom : Position.Right,
-            targetPosition: orientation === "vertical" ? Position.Top : Position.Left,
+            sourcePosition: orientation === "vertical" ? Position.Left : Position.Right,
+            targetPosition: Position.Left,
             position: getNodePositionForIndex(idx, orientation),
             data: {
               label: peer.name,
@@ -1124,7 +1124,14 @@ export function App() {
 
         recordTraceSnapshot(snapshot);
 
-        const toolCalls = snapshot.nodeTraces.flatMap((t) => t.toolCalls);
+        const seenTcIds = new Set<string>();
+        const toolCalls = snapshot.nodeTraces
+          .flatMap((t) => t.toolCalls)
+          .filter((tc) => {
+            if (seenTcIds.has(tc.id)) return false;
+            seenTcIds.add(tc.id);
+            return true;
+          });
         appendMessage({
           role: "assistant",
           mode: "showcase",

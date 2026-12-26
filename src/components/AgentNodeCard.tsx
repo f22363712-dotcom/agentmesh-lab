@@ -131,10 +131,9 @@ export function AgentNodeCard({ id, data, selected }: NodeProps<MeshFlowNode>) {
 
       <Handle
         type="target"
-        position={isVertical ? Position.Top : Position.Left}
-        className={`${
-          isVertical ? "!-top-[6px]" : "!-left-[6px]"
-        } ${
+        position={Position.Left}
+        style={isVertical ? { top: 14 } : undefined}
+        className={`!-left-[6px] ${
           data.hasIncoming === false
             ? "!opacity-0 group-hover:!opacity-100 !transition-opacity"
             : ""
@@ -289,9 +288,10 @@ export function AgentNodeCard({ id, data, selected }: NodeProps<MeshFlowNode>) {
 
       <Handle
         type="source"
-        position={isVertical ? Position.Bottom : Position.Right}
+        position={isVertical ? Position.Left : Position.Right}
+        style={isVertical ? { top: "auto", bottom: 14 } : undefined}
         className={`${
-          isVertical ? "!-bottom-[6px]" : "!-right-[6px]"
+          isVertical ? "!-left-[6px]" : "!-right-[6px]"
         } ${
           data.hasOutgoing === false
             ? "!opacity-0 group-hover:!opacity-100 !transition-opacity"

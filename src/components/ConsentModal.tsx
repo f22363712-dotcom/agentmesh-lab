@@ -49,6 +49,20 @@ function resolveIdentity(targetOrigin: string): {
   };
 }
 
+function formatContractPath(path: string) {
+  const parts = path.split("/");
+  return parts.map((seg, i) => (
+    <span key={`${seg}-${i}`}>
+      {i > 0 && (
+        <>
+          /<wbr />
+        </>
+      )}
+      {seg}
+    </span>
+  ));
+}
+
 function formatContractValue(value: unknown): string {
   if (typeof value === "string") return value;
   if (typeof value === "number" || typeof value === "boolean" || value === null) {
@@ -165,10 +179,10 @@ export function ConsentModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="consent-modal-title"
-        className="obsidian-surface w-full max-w-[660px] overflow-hidden rounded-2xl border-t-amber-400/50 shadow-[0_0_64px_-22px_rgba(245,158,11,0.4),0_28px_70px_-15px_rgba(0,0,0,0.92)]"
+        className="obsidian-surface flex max-h-[90vh] w-full max-w-[660px] flex-col overflow-hidden rounded-2xl border-t-amber-400/50 shadow-[0_0_64px_-22px_rgba(245,158,11,0.4),0_28px_70px_-15px_rgba(0,0,0,0.92)]"
       >
         {/* Header */}
-        <div className="flex items-start justify-between gap-3 px-6 pt-5 pb-4">
+        <div className="flex shrink-0 items-start justify-between gap-3 px-6 pt-4 pb-3">
           <div className="flex items-start gap-3">
             <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/10 text-amber-400 ring-1 ring-amber-400/25">
               <ShieldAlert className="h-4.5 w-4.5" strokeWidth={1.5} />
@@ -203,9 +217,9 @@ export function ConsentModal({
         </div>
 
         {/* Body */}
-        <div className="space-y-4 px-6 pb-5 text-[12.5px]">
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-6 pb-4 text-[12.5px]">
           {/* Split Origin Identity vs Endpoint / Tool Card */}
-          <div className="obsidian-well grid grid-cols-1 gap-3 rounded-xl px-4 py-3 sm:grid-cols-2 sm:gap-4 sm:divide-x sm:divide-white/[0.06]">
+          <div className="obsidian-well grid grid-cols-1 gap-3 rounded-xl px-4 py-2.5 sm:grid-cols-2 sm:gap-4 sm:divide-x sm:divide-white/[0.06]">
             <div className="min-w-0">
               <div className="flex items-center justify-between gap-2">
                 <span className="spec-label">Origin</span>
@@ -230,18 +244,21 @@ export function ConsentModal({
             <div className="min-w-0 sm:pl-4">
               <div className="spec-label">Endpoint / Tool</div>
               <div
-                title={`${identity.endpointPath} · ${request.actionName}`}
-                className="mt-1.5 break-all font-mono text-[11px] text-slate-300"
+                title={identity.endpointPath}
+                className="mt-1.5 break-words font-mono text-[10.5px] leading-snug text-slate-300"
               >
-                <span>{identity.endpointPath}</span>
-                <span className="mx-1.5 text-slate-600">·</span>
-                <span className="font-semibold text-amber-200">{request.actionName}</span>
+                {formatContractPath(identity.endpointPath)}
+              </div>
+              <div className="mt-1.5">
+                <span className="inline-flex items-center rounded border border-amber-400/30 bg-amber-500/12 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-200">
+                  {request.actionName}
+                </span>
               </div>
             </div>
           </div>
 
           {/* Unified 3-column Stripe-Webhook-style Outbound Payload Contract Table */}
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             <div className="flex items-center justify-between">
               <span className="spec-label">Outbound Payload Contract</span>
               <span className="font-mono text-[10px] tabular-nums text-[#8B95A5]">
@@ -260,19 +277,19 @@ export function ConsentModal({
             </div>
 
             <div className="obsidian-well overflow-hidden rounded-xl">
-              <div className="max-h-[260px] overflow-auto">
-                <table className="w-full border-collapse text-left font-mono text-[11px]">
-                  <thead className="sticky top-0 z-10 border-b border-white/[0.07] bg-[#0B0E15]/95 text-[9.5px] uppercase tracking-[0.1em] text-[#8B95A5] backdrop-blur-sm">
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left font-mono text-[10.5px]">
+                  <thead className="border-b border-white/[0.07] bg-[#0B0E15]/95 text-[9.5px] uppercase tracking-[0.1em] text-[#8B95A5]">
                     <tr>
-                      <th className="px-3 py-2 font-medium">Field</th>
-                      <th className="px-3 py-2 font-medium">Value / Masked Preview</th>
-                      <th className="px-3 py-2 text-right font-medium">Policy Rule</th>
+                      <th className="px-3 py-1.5 font-medium">Field</th>
+                      <th className="px-3 py-1.5 font-medium">Value / Masked Preview</th>
+                      <th className="px-3 py-1.5 text-right font-medium">Policy Rule</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-white/[0.05]">
                     {rows.length === 0 ? (
                       <tr>
-                        <td colSpan={3} className="px-3 py-5 text-center font-sans text-[12px] text-slate-400">
+                        <td colSpan={3} className="px-3 py-4 text-center font-sans text-[12px] text-slate-400">
                           No outbound fields attached to this action.
                         </td>
                       </tr>
@@ -288,7 +305,7 @@ export function ConsentModal({
                                 : ""
                           }
                         >
-                          <td className="align-top px-3 py-2.5 whitespace-nowrap">
+                          <td className="align-top px-3 py-1.5 whitespace-nowrap">
                             <span className="inline-flex items-center gap-1.5">
                               {row.kind === "pass" ? (
                                 <Check className="h-3 w-3 shrink-0 text-emerald-400" strokeWidth={2.2} />
@@ -311,13 +328,13 @@ export function ConsentModal({
                             </span>
                           </td>
                           <td
-                            className={`max-w-[260px] align-top break-words px-3 py-2.5 leading-snug ${
+                            className={`max-w-[260px] align-top break-words px-3 py-1.5 leading-snug ${
                               row.kind === "blocked" ? "text-rose-300/75" : "text-slate-200"
                             }`}
                           >
                             {row.valueText}
                           </td>
-                          <td className="align-top px-3 py-2.5 text-right whitespace-nowrap">
+                          <td className="align-top px-3 py-1.5 text-right whitespace-nowrap">
                             <span
                               className={`inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[9.5px] font-medium tracking-[0.04em] ${getRuleBadgeClasses(row.rule)}`}
                             >
@@ -335,7 +352,7 @@ export function ConsentModal({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-end gap-2.5 border-t border-white/[0.06] bg-[#080A0F]/80 px-6 py-3.5">
+        <div className="flex shrink-0 items-center justify-end gap-2.5 border-t border-white/[0.06] bg-[#080A0F]/80 px-6 py-3">
           <button
             type="button"
             onClick={() => onDeny(request.id)}

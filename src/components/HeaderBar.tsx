@@ -88,18 +88,19 @@ export function HeaderBar({
               <button
                 type="button"
                 onClick={() => onModeChange("showcase")}
-                className={`rounded-full px-2 py-1 text-[10.5px] sm:px-2.5 sm:text-[11px] font-medium whitespace-nowrap transition-colors ${
+                className={`rounded-full px-1.5 py-1 text-[10px] sm:px-2.5 sm:text-[11px] font-medium whitespace-nowrap transition-colors ${
                   mode === "showcase"
                     ? "bg-white/[0.11] text-slate-100"
                     : "text-slate-400 hover:text-slate-200"
                 }`}
               >
-                Showcase
+                <span className="sm:hidden">Demo</span>
+                <span className="hidden sm:inline">Showcase</span>
               </button>
               <button
                 type="button"
                 onClick={() => onModeChange("byok")}
-                className={`rounded-full px-2 py-1 text-[10.5px] sm:px-2.5 sm:text-[11px] font-medium whitespace-nowrap transition-colors ${
+                className={`rounded-full px-1.5 py-1 text-[10px] sm:px-2.5 sm:text-[11px] font-medium whitespace-nowrap transition-colors ${
                   mode === "byok"
                     ? "bg-emerald-500/20 text-emerald-300"
                     : "text-slate-400 hover:text-slate-200"
@@ -120,7 +121,7 @@ export function HeaderBar({
               aria-label="LLM Provider"
               value={providerId}
               onChange={(e) => onProviderChange(e.target.value)}
-              className="max-w-[72px] shrink-0 bg-transparent py-0.5 pl-1 pr-0.5 text-[10.5px] font-medium text-slate-300 focus:text-slate-100 focus:outline-none sm:max-w-none sm:pl-0.5 sm:pr-1 sm:text-[11px]"
+              className="max-w-[66px] shrink-0 bg-transparent py-0.5 pl-0.5 pr-0.5 text-[10px] font-medium text-slate-300 focus:text-slate-100 focus:outline-none sm:max-w-none sm:pr-1 sm:text-[11px]"
             >
               {PROVIDER_PRESETS.map((preset) => (
                 <option key={preset.id} value={preset.id}>
@@ -141,7 +142,7 @@ export function HeaderBar({
               aria-label="API Key"
               autoComplete="off"
               spellCheck={false}
-              className="min-w-0 flex-1 bg-transparent px-1.5 font-mono text-[11px] text-slate-100 placeholder:text-[#8B95A5] focus:outline-none sm:px-2 lg:w-[144px]"
+              className="min-w-[110px] flex-1 bg-transparent px-1.5 font-mono text-[11px] text-slate-100 placeholder:text-[#8B95A5] focus:outline-none sm:px-2 lg:w-[144px]"
             />
 
             {savedApiKey && (
@@ -156,9 +157,9 @@ export function HeaderBar({
             <button
               type="submit"
               data-agent-check="key-save"
-              className="shrink-0 rounded-full bg-white/[0.09] px-2.5 py-1 text-[11px] font-medium text-slate-100 whitespace-nowrap transition-colors hover:bg-emerald-500/25 hover:text-emerald-200"
+              className="shrink-0 rounded-full bg-white/[0.09] px-2 py-1 text-[10.5px] sm:px-2.5 sm:text-[11px] font-medium text-slate-100 whitespace-nowrap transition-colors hover:bg-emerald-500/25 hover:text-emerald-200"
             >
-              Save Key
+              Save<span className="hidden sm:inline"> Key</span>
             </button>
           </form>
         </div>

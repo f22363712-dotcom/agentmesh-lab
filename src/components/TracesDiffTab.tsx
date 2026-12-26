@@ -38,6 +38,10 @@ function formatStepStatus(status: string): string {
   return status;
 }
 
+function formatWaitSec(ms: number): string {
+  return `${(Math.max(0, ms) / 1000).toFixed(1)}s`;
+}
+
 export function TracesDiffTab({
   traces,
   runAId,
@@ -96,7 +100,7 @@ export function TracesDiffTab({
     ? "text-slate-200"
     : isDifferentOutcome
       ? "text-[#E2E8F0]"
-      : diff.totalDurationDeltaMs <= 0 && diff.statusB === "completed"
+      : diff.machineDurationDeltaMs <= 0 && diff.statusB === "completed"
         ? "text-emerald-400"
         : "text-amber-400";
 
@@ -106,9 +110,11 @@ export function TracesDiffTab({
       ? diff.statusB === "cancelled"
         ? "(early exit: denied)"
         : `(status: ${formatStepStatus(diff.statusB)})`
-      : diff.totalDurationDeltaMs <= 0
+      : diff.machineDurationDeltaMs <= 0
         ? "same outcome · faster"
         : "same outcome · slower";
+
+  const showHumanWait = Boolean(diff && (diff.humanWaitAMs > 0 || diff.humanWaitBMs > 0));
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-[#0A0D13]">
@@ -149,42 +155,52 @@ export function TracesDiffTab({
         <div className="relative min-h-0 flex-1">
           <div className="h-full space-y-5 overflow-y-auto px-4 py-4 pb-8">
             {/* Sharp 3-column unboxed KPI strip separated by vertical hairlines */}
-            <div className="grid grid-cols-[1.15fr_0.85fr_1.1fr] divide-x divide-white/[0.07] border-b border-white/[0.06] pb-4">
-              <div className="pr-2.5">
-                <div className="spec-label">DURATION Δ</div>
-                <div
-                  className={`mt-1.5 hero-num font-mono text-[15px] font-semibold ${durationDeltaColor}`}
-                >
-                  {diff.totalDurationDeltaMs > 0 ? "+" : ""}
-                  {formatMs(diff.totalDurationDeltaMs)}
+            <div className="space-y-2 border-b border-white/[0.06] pb-3.5">
+              <div className="grid grid-cols-[1.15fr_0.85fr_1.1fr] divide-x divide-white/[0.07]">
+                <div className="pr-2.5">
+                  <div className="spec-label">DURATION Δ</div>
+                  <div
+                    className={`mt-1.5 hero-num font-mono text-[15px] font-semibold ${durationDeltaColor}`}
+                  >
+                    {diff.machineDurationDeltaMs > 0 ? "+" : ""}
+                    {formatMs(diff.machineDurationDeltaMs)}
+                  </div>
+                  <div className="mt-0.5 font-mono text-[9.5px] leading-tight text-[#8B95A5]">
+                    Machine Δ
+                  </div>
                 </div>
-                <div className="mt-0.5 font-mono text-[9.5px] leading-tight text-[#8B95A5]">
-                  {durationSubLabel}
+
+                <div className="px-2.5">
+                  <div className="spec-label">STEPS Δ</div>
+                  <div className="mt-1.5 hero-num font-mono text-[15px] font-semibold text-slate-100">
+                    {changedNodesCount}
+                    <span className="text-[#8B95A5]">/{diff.nodeDiffs.length}</span>
+                  </div>
+                  <div className="mt-0.5 font-mono text-[9.5px] text-[#8B95A5]">changed</div>
+                </div>
+
+                <div className="pl-2.5">
+                  <div className="spec-label">CONSENT Δ</div>
+                  <div className="mt-1.5 hero-num font-mono text-[15px] font-semibold text-slate-100">
+                    {changedConsentCount}
+                    <span className="text-[#8B95A5]">/{Math.max(1, diff.consentDiffs.length)}</span>
+                    <span className="ml-1 text-[10.5px] font-normal text-slate-300">changed</span>
+                  </div>
+                  <div className="mt-0.5 font-mono text-[9.5px] leading-tight text-[#8B95A5] whitespace-nowrap">
+                    {diff.consentDiffs.length > 0
+                      ? `${diff.consentDiffs[0].decisionA} → ${diff.consentDiffs[0].decisionB}`
+                      : "no gate"}
+                  </div>
                 </div>
               </div>
 
-              <div className="px-2.5">
-                <div className="spec-label">STEPS Δ</div>
-                <div className="mt-1.5 hero-num font-mono text-[15px] font-semibold text-slate-100">
-                  {changedNodesCount}
-                  <span className="text-[#8B95A5]">/{diff.nodeDiffs.length}</span>
+              {(showHumanWait || durationSubLabel) && (
+                <div className="font-mono text-[9.5px] leading-tight text-[#8B95A5]">
+                  {showHumanWait
+                    ? `Human wait: ${formatWaitSec(diff.humanWaitAMs)} → ${formatWaitSec(diff.humanWaitBMs)} ${durationSubLabel}`
+                    : durationSubLabel}
                 </div>
-                <div className="mt-0.5 font-mono text-[9.5px] text-[#8B95A5]">changed</div>
-              </div>
-
-              <div className="pl-2.5">
-                <div className="spec-label">CONSENT Δ</div>
-                <div className="mt-1.5 hero-num font-mono text-[15px] font-semibold text-slate-100">
-                  {changedConsentCount}
-                  <span className="text-[#8B95A5]">/{Math.max(1, diff.consentDiffs.length)}</span>
-                  <span className="ml-1 text-[10.5px] font-normal text-slate-300">changed</span>
-                </div>
-                <div className="mt-0.5 font-mono text-[9.5px] leading-tight text-[#8B95A5] whitespace-nowrap">
-                  {diff.consentDiffs.length > 0
-                    ? `${diff.consentDiffs[0].decisionA} → ${diff.consentDiffs[0].decisionB}`
-                    : "no gate"}
-                </div>
-              </div>
+              )}
             </div>
 
             {/* Per-node comparison rows with dynamic @node-id chips */}

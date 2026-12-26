@@ -131,7 +131,7 @@ export function getNodePositionForIndex(
   orientation: CanvasOrientation,
 ): { x: number; y: number } {
   if (orientation === "vertical") {
-    return { x: 0, y: idx * 190 };
+    return { x: 0, y: idx * 208 };
   }
   const col = idx % 3;
   const row = Math.floor(idx / 3);
@@ -146,8 +146,8 @@ function makeOrchestratorNode(
   return {
     id: "mesh_orchestrator",
     type: "agentNode",
-    sourcePosition: isVertical ? Position.Bottom : Position.Right,
-    targetPosition: isVertical ? Position.Top : Position.Left,
+    sourcePosition: isVertical ? Position.Left : Position.Right,
+    targetPosition: isVertical ? Position.Left : Position.Left,
     position,
     data: {
       label: "AgentMesh Orchestrator",
@@ -198,8 +198,8 @@ function makePeerNode(
   return {
     id: peer.id,
     type: "agentNode",
-    sourcePosition: isVertical ? Position.Bottom : Position.Right,
-    targetPosition: isVertical ? Position.Top : Position.Left,
+    sourcePosition: isVertical ? Position.Left : Position.Right,
+    targetPosition: isVertical ? Position.Left : Position.Left,
     position,
     data: {
       label: peer.name,
@@ -231,27 +231,29 @@ export function buildPresetGraph(
   const isVertical = orientation === "vertical";
 
   if (presetId === "ecosystem") {
+    // Genuine 2-hop dependency chain (Orchestrator -> Policy Sentinel -> Agent Customs)
+    // plus an independent sibling branch (Orchestrator -> NandaSeal Trust Studio)
     const nodes: MeshFlowNode[] = [
       makeOrchestratorNode(
         orientation,
-        isVertical ? { x: 0, y: 0 } : { x: 0, y: 176 },
+        isVertical ? { x: 0, y: 0 } : { x: 0, y: 112 },
       ),
       makePeerNode(
         "policy_sentinel",
         orientation,
-        isVertical ? { x: 0, y: 196 } : { x: 396, y: 0 },
+        isVertical ? { x: 0, y: 208 } : { x: 364, y: 0 },
         { role: "Auditor", removable: false, slyDataAllowed: ["last_audit_summary", "risk_flags"] },
       ),
       makePeerNode(
         "agent_customs",
         orientation,
-        isVertical ? { x: 0, y: 392 } : { x: 396, y: 176 },
+        isVertical ? { x: 0, y: 416 } : { x: 728, y: 0 },
         { role: "Peer", removable: true, slyDataAllowed: ["manifest_verdict", "risk_flags"] },
       ),
       makePeerNode(
         "nanda_seal_verifier",
         orientation,
-        isVertical ? { x: 0, y: 588 } : { x: 396, y: 352 },
+        isVertical ? { x: 0, y: 624 } : { x: 364, y: 224 },
         { role: "Peer", removable: true, slyDataAllowed: ["manifest_verdict", "trust_seal"] },
       ),
     ];
@@ -266,12 +268,12 @@ export function buildPresetGraph(
         style: { stroke: "#64748B", strokeWidth: 1.5 },
       },
       {
-        id: "e-orch-customs",
-        source: "mesh_orchestrator",
+        id: "e-sentinel-customs",
+        source: "policy_sentinel",
         target: "agent_customs",
         type: "labeledMesh",
-        label: "manifest check",
-        data: { fullFields: "GET · manifest_check (risk_flags, manifest_verdict)" },
+        label: "gated dispatch",
+        data: { fullFields: "POST · policy-approved handoff (blocked when Policy Sentinel is denied)" },
         style: { stroke: "#64748B", strokeWidth: 1.5 },
       },
       {
@@ -280,7 +282,7 @@ export function buildPresetGraph(
         target: "nanda_seal_verifier",
         type: "labeledMesh",
         label: "trust seal",
-        data: { fullFields: "GET · trust_seal (manifest_verdict, trust_seal)" },
+        data: { fullFields: "GET · trust_seal (independent sibling branch)" },
         style: { stroke: "#64748B", strokeWidth: 1.5 },
       },
     ];
@@ -293,7 +295,7 @@ export function buildPresetGraph(
       makePeerNode(
         "shutdown_clerk",
         orientation,
-        isVertical ? { x: 0, y: 196 } : { x: 396, y: 0 },
+        isVertical ? { x: 0, y: 208 } : { x: 396, y: 0 },
         { role: "Peer", removable: false, slyDataAllowed: ["manifest_verdict", "risk_flags"] },
       ),
     ];
@@ -320,7 +322,7 @@ export function buildPresetGraph(
     makePeerNode(
       "policy_sentinel",
       orientation,
-      isVertical ? { x: 0, y: 196 } : { x: 388, y: 0 },
+      isVertical ? { x: 0, y: 208 } : { x: 388, y: 0 },
       {
         role: "Auditor",
         removable: false,
@@ -330,7 +332,7 @@ export function buildPresetGraph(
     makePeerNode(
       "agent_customs",
       orientation,
-      isVertical ? { x: 0, y: 392 } : { x: 388, y: 196 },
+      isVertical ? { x: 0, y: 416 } : { x: 388, y: 196 },
       {
         role: "Peer",
         removable: true,

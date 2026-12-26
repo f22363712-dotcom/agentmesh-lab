@@ -894,7 +894,7 @@ export async function runShowcasePipeline(options: ShowcasePipelineOptions): Pro
     if (blockedParent) {
       const parentLabel =
         canvasNodes.find((n) => n.id === blockedParent)?.label ?? blockedParent;
-      const reason = `Blocked by upstream (${parentLabel})`;
+      const reason = `Blocked by upstream ${parentLabel}`;
       terminalStatusByNode.set(peer.id, "skipped");
       auditLines.push(`${peer.label}: Skipped (${reason}).`);
       emit(peer.id, "skipped", reason);

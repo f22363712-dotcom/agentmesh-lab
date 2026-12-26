@@ -90,6 +90,12 @@ export interface TraceDiffResult {
   readonly totalDurationAMs: number;
   readonly totalDurationBMs: number;
   readonly totalDurationDeltaMs: number;
+  readonly machineDurationAMs: number;
+  readonly machineDurationBMs: number;
+  readonly machineDurationDeltaMs: number;
+  readonly humanWaitAMs: number;
+  readonly humanWaitBMs: number;
+  readonly humanWaitDeltaMs: number;
   readonly statusChanged: boolean;
   readonly statusA: RunStatus;
   readonly statusB: RunStatus;
@@ -207,11 +213,18 @@ export function computeTraceDiff(runA: RunSnapshot, runB: RunSnapshot): TraceDif
 
   const totalDurationDeltaMs =
     Math.round((runB.totalDurationMs - runA.totalDurationMs) * 100) / 100;
+  const machineDurationAMs = runA.machineDurationMs ?? runA.totalDurationMs;
+  const machineDurationBMs = runB.machineDurationMs ?? runB.totalDurationMs;
+  const machineDurationDeltaMs =
+    Math.round((machineDurationBMs - machineDurationAMs) * 100) / 100;
+  const humanWaitAMs = runA.humanWaitMs ?? 0;
+  const humanWaitBMs = runB.humanWaitMs ?? 0;
+  const humanWaitDeltaMs = Math.round((humanWaitBMs - humanWaitAMs) * 100) / 100;
   const statusChanges = nodeDiffs.filter((d) => d.statusChanged).length;
   const consentChanges = consentDiffs.filter((d) => d.changed).length;
-  const sign = totalDurationDeltaMs >= 0 ? "+" : "";
+  const sign = machineDurationDeltaMs >= 0 ? "+" : "";
   const summary =
-    `Duration ${sign}${totalDurationDeltaMs}ms · ` +
+    `Machine ${sign}${machineDurationDeltaMs}ms · ` +
     `${statusChanges} node status change${statusChanges === 1 ? "" : "s"} · ` +
     `${consentChanges} consent change${consentChanges === 1 ? "" : "s"}`;
 
@@ -221,6 +234,12 @@ export function computeTraceDiff(runA: RunSnapshot, runB: RunSnapshot): TraceDif
     totalDurationAMs: runA.totalDurationMs,
     totalDurationBMs: runB.totalDurationMs,
     totalDurationDeltaMs,
+    machineDurationAMs,
+    machineDurationBMs,
+    machineDurationDeltaMs,
+    humanWaitAMs,
+    humanWaitBMs,
+    humanWaitDeltaMs,
     statusChanged: runA.status !== runB.status,
     statusA: runA.status,
     statusB: runB.status,

@@ -7,8 +7,16 @@ import {
   RotateCcw,
   Send,
   ShieldAlert,
+  ShieldCheck,
 } from "lucide-react";
 import { formatMs, type ChatTranscriptItem, type WorkbenchMode } from "../types/workbench";
+
+function formatToolTargetTag(args: Record<string, unknown>): string | null {
+  const raw = typeof args.peerId === "string" && args.peerId.trim() ? args.peerId.trim() : null;
+  if (!raw) return null;
+  if (raw === "nanda_seal_verifier") return "nanda_seal";
+  return raw;
+}
 
 interface ChatConsentTabProps {
   messages: ChatTranscriptItem[];
@@ -68,10 +76,17 @@ export function ChatConsentTab({
               ? "BYOK · ADD KEY ABOVE"
               : "SHOWCASE · LIVE PROBE"}
         </span>
-        <span className="inline-flex shrink-0 items-center gap-1 text-amber-400">
-          <ShieldAlert className="h-3 w-3" strokeWidth={1.5} />
-          Approval required
-        </span>
+        {hasPendingConsent ? (
+          <span className="inline-flex shrink-0 items-center gap-1.5 text-amber-400">
+            <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse" />
+            Awaiting approval
+          </span>
+        ) : (
+          <span className="inline-flex shrink-0 items-center gap-1 text-emerald-300/90">
+            <ShieldCheck className="h-3 w-3 text-emerald-400" strokeWidth={1.6} />
+            Gate: Armed
+          </span>
+        )}
       </div>
 
       {/* Borderless Cursor/Linear-style editorial stream */}
@@ -133,36 +148,48 @@ export function ChatConsentTab({
                           ? "text-amber-400"
                           : "text-rose-400";
 
+                    const targetTag = formatToolTargetTag(tc.args);
+
                     return (
                       <div key={key} className="font-mono text-[10.5px]">
                         <button
                           type="button"
                           onClick={() => toggleTool(key)}
-                          className="flex w-full min-w-0 items-center gap-2 whitespace-nowrap rounded py-1 pr-1.5 text-left text-slate-400 transition-colors hover:bg-white/[0.04] hover:text-slate-200"
+                          className="w-full min-w-0 rounded py-1.5 pr-1.5 text-left text-slate-400 transition-colors hover:bg-white/[0.04] hover:text-slate-200"
                         >
-                          {open ? (
-                            <ChevronDown className="h-3 w-3 shrink-0 text-[#8B95A5]" strokeWidth={1.5} />
-                          ) : (
-                            <ChevronRight className="h-3 w-3 shrink-0 text-[#8B95A5]" strokeWidth={1.5} />
-                          )}
-                          <span className="min-w-0 flex-1 truncate text-slate-200">
-                            {tc.toolName}
-                          </span>
-                          {tc.effect === "irreversible" ? (
-                            <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[9px] uppercase text-amber-300">
-                              irreversible
+                          <div className="flex w-full min-w-0 items-center gap-2 whitespace-nowrap">
+                            {open ? (
+                              <ChevronDown className="h-3 w-3 shrink-0 text-[#8B95A5]" strokeWidth={1.5} />
+                            ) : (
+                              <ChevronRight className="h-3 w-3 shrink-0 text-[#8B95A5]" strokeWidth={1.5} />
+                            )}
+                            <span
+                              title={targetTag ? `${tc.toolName} @${targetTag}` : tc.toolName}
+                              className="min-w-0 flex-1 truncate text-slate-200"
+                            >
+                              {tc.toolName}
                             </span>
-                          ) : (
-                            <span className="hidden shrink-0 text-[10px] text-[#8B95A5] sm:inline">
-                              {tc.effect}
+                            <span className="shrink-0 tabular-nums text-[10px] text-[#8B95A5]">
+                              {formatMs(tc.latencyMs)}
                             </span>
-                          )}
-                          <span className="shrink-0 tabular-nums text-[10px] text-[#8B95A5]">
-                            {formatMs(tc.latencyMs)}
-                          </span>
-                          <span className={`shrink-0 text-[10px] font-semibold ${statusColor}`}>
-                            {statusLabel}
-                          </span>
+                            <span className={`shrink-0 text-[10px] font-semibold ${statusColor}`}>
+                              {statusLabel}
+                            </span>
+                          </div>
+                          <div className="ml-5 mt-0.5 flex flex-wrap items-center gap-1.5 text-[9.5px]">
+                            {targetTag && (
+                              <span className="rounded bg-white/[0.05] px-1.5 py-px text-emerald-300/90">
+                                @{targetTag}
+                              </span>
+                            )}
+                            {tc.effect === "irreversible" ? (
+                              <span className="rounded bg-amber-500/15 px-1.5 py-px text-[9px] uppercase text-amber-300">
+                                irreversible
+                              </span>
+                            ) : (
+                              <span className="text-[#8B95A5]">{tc.effect}</span>
+                            )}
+                          </div>
                         </button>
                         {open && (
                           <div className="ml-4 mt-1 space-y-1 border-l border-white/[0.08] py-1 pl-3 text-[10.5px] text-slate-400">

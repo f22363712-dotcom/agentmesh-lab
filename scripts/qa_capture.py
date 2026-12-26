@@ -194,6 +194,16 @@ def main() -> int:
                     "awaiting consent" not in canvas_text.lower()
                     and "running" not in canvas_text.lower()
                 )
+                right_done_text = page.locator("aside").last.inner_text()
+                checks["chat_gate_armed_badge"] = (
+                    "Gate: Armed" in right_done_text and "Approval required" not in right_done_text
+                )
+                checks["chat_no_duplicate_inspect_rows"] = (
+                    right_done_text.count("website_inspect_site_manifest") <= 2
+                )
+                checks["chat_has_peer_target_tags"] = (
+                    "@policy_sentinel" in right_done_text or "@agent_customs" in right_done_text
+                )
                 record_shot(page, "03_desktop_pipeline_done.png")
 
                 # 4. Real live audit of Policy Sentinel companion peer
@@ -236,6 +246,29 @@ def main() -> int:
                 checks["traces_unified_denied_label"] = "denied" in traces_text.lower()
                 checks["traces_kpi_changed_text"] = "changed" in traces_text.lower()
                 checks["traces_early_exit_label"] = "early exit: denied" in traces_text.lower()
+                # Verify DURATION Δ strictly equals Machine Δ (Run B - Run A) from dropdown labels
+                checks["traces_machine_delta_matches"] = page.evaluate(
+                    """() => {
+                      const aside = [...document.querySelectorAll('aside')].at(-1);
+                      if (!aside) return { ok: false, reason: 'no aside' };
+                      const selects = [...aside.querySelectorAll('select')];
+                      if (selects.length < 2) return { ok: false, reason: 'missing selects' };
+                      const parseMs = (s) => {
+                        const m = s.match(/([0-9,]+)\\s*ms/i);
+                        return m ? Number(m[1].replace(/,/g, '')) : null;
+                      };
+                      const aText = selects[0].selectedOptions[0]?.textContent || '';
+                      const bText = selects[1].selectedOptions[0]?.textContent || '';
+                      const aMs = parseMs(aText);
+                      const bMs = parseMs(bText);
+                      const hero = aside.querySelector('.hero-num');
+                      const deltaText = hero?.textContent || '';
+                      const dm = deltaText.match(/([+\\-−]?[0-9,]+)\\s*ms/i);
+                      const shownDelta = dm ? Number(dm[1].replace(/,/g, '').replace('−', '-')) : null;
+                      const expected = (aMs !== null && bMs !== null) ? (bMs - aMs) : null;
+                      return { ok: expected !== null && shownDelta === expected, aMs, bMs, expected, shownDelta, deltaText };
+                    }"""
+                )
                 record_shot(page, "05_desktop_traces_diff.png")
 
                 # 11. Canary Test (Red-Team Simulation) -> Stripe-style contract table modal
@@ -250,6 +283,32 @@ def main() -> int:
                 checks["canary_shows_card_rule"] = "PII_CARD_BLOCKED" in canary_text
                 checks["canary_shows_unlisted_rule"] = "STRIPPED_UNLISTED" in canary_text
                 checks["canary_shows_allowlist_pass"] = "ALLOWLIST_PASS" in canary_text
+                canary_geom = page.evaluate(
+                    """() => {
+                      const dlg = document.querySelector('[role="dialog"]');
+                      if (!dlg) return { ok: false, reason: 'no dialog' };
+                      const dr = dlg.getBoundingClientRect();
+                      const rows = [...dlg.querySelectorAll('tbody tr')];
+                      const clippedRows = rows.filter(r => {
+                        const rr = r.getBoundingClientRect();
+                        return rr.bottom > dr.bottom + 1 || rr.top < dr.top - 1;
+                      }).length;
+                      const bodyText = dlg.innerText || '';
+                      const hasMidExtBreak = /\\.j\\s*\\n\\s*son/i.test(bodyText) || /agent-manifest\\.j\\s+son/i.test(bodyText);
+                      const scrollContainer = dlg.querySelector('div.overflow-y-auto');
+                      const needsVerticalScroll = scrollContainer ? (scrollContainer.scrollHeight > scrollContainer.clientHeight + 2) : false;
+                      return {
+                        rowCount: rows.length,
+                        clippedRows,
+                        needsVerticalScroll,
+                        all_canary_rows_visible: rows.length >= 8 && clippedRows === 0 && !needsVerticalScroll,
+                        no_mid_extension_break: !hasMidExtBreak,
+                      };
+                    }"""
+                )
+                checks["all_canary_rows_visible"] = canary_geom.get("all_canary_rows_visible", False)
+                checks["canary_no_mid_ext_break"] = canary_geom.get("no_mid_extension_break", False)
+                checks["canary_geometry"] = canary_geom
                 record_shot(page, "11_desktop_canary_modal.png")
                 page.keyboard.press("Escape")
                 dialog.wait_for(state="hidden", timeout=8000)
@@ -325,6 +384,41 @@ def main() -> int:
                 )
                 record_shot(page, "10_desktop_ecosystem_preset.png")
 
+                # 12. Real 2-hop cascading Denied -> Skipped demo on Ecosystem Mesh
+                page.get_by_role("button", name="Run Pipeline").click()
+                dialog.wait_for(state="visible", timeout=20000)
+                page.wait_for_timeout(200)
+                page.keyboard.press("Escape")
+                dialog.wait_for(state="hidden", timeout=8000)
+                page.get_by_role("button", name="Run Pipeline").wait_for(state="visible", timeout=20000)
+                page.wait_for_function(
+                    """() => {
+                      const nodes = [...document.querySelectorAll('.react-flow__node')];
+                      return nodes.length === 4 && nodes.every(n => {
+                        const txt = n.innerText.toLowerCase();
+                        return !txt.includes('awaiting consent') && !txt.includes('running');
+                      });
+                    }""",
+                    timeout=20000,
+                )
+                page.wait_for_timeout(450)
+                eco_states = page.evaluate(
+                    """() => {
+                      const out = {};
+                      for (const n of document.querySelectorAll('.react-flow__node')) {
+                        out[n.dataset.id || 'unknown'] = n.innerText;
+                      }
+                      return out;
+                    }"""
+                )
+                checks["ecosystem_cascade_sentinel_denied"] = "denied" in eco_states.get("policy_sentinel", "").lower()
+                checks["ecosystem_cascade_customs_skipped"] = "skipped" in eco_states.get("agent_customs", "").lower()
+                checks["ecosystem_cascade_customs_blocked_reason"] = (
+                    "blocked by upstream" in eco_states.get("agent_customs", "").lower()
+                )
+                checks["ecosystem_cascade_nandaseal_done"] = "done" in eco_states.get("nanda_seal_verifier", "").lower()
+                record_shot(page, "12_desktop_ecosystem_cascade_skip.png")
+
                 context.close()
 
                 # Mobile 390x844
@@ -346,6 +440,34 @@ def main() -> int:
                 checks["mobile_overflow_x"] = mpage.evaluate(
                     "document.documentElement.scrollWidth > document.documentElement.clientWidth"
                 )
+                mobile_geom = mpage.evaluate(
+                    """() => {
+                      const nodes = [...document.querySelectorAll('.react-flow__node')].map(n => ({
+                        id: n.dataset.id,
+                        r: n.getBoundingClientRect(),
+                      }));
+                      const labels = [...document.querySelectorAll('.react-flow__edgelabel-renderer > div')].map(el => ({
+                        text: el.textContent?.trim() || '',
+                        r: el.getBoundingClientRect(),
+                      }));
+                      const overlaps = [];
+                      for (const lbl of labels) {
+                        for (const nd of nodes) {
+                          const xOverlap = Math.min(lbl.r.right, nd.r.right) - Math.max(lbl.r.left, nd.r.left);
+                          const yOverlap = Math.min(lbl.r.bottom, nd.r.bottom) - Math.max(lbl.r.top, nd.r.top);
+                          if (xOverlap > 2 && yOverlap > 2) {
+                            overlaps.push({ label: lbl.text, node: nd.id, xOverlap: Math.round(xOverlap), yOverlap: Math.round(yOverlap) });
+                          }
+                        }
+                      }
+                      const keyEl = document.querySelector('[data-agent-check="key"]');
+                      const keyWidth = keyEl ? Math.round(keyEl.getBoundingClientRect().width) : 0;
+                      return { labelCount: labels.length, overlaps, ok: overlaps.length === 0, keyWidth };
+                    }"""
+                )
+                checks["mobile_edge_label_no_overlap"] = mobile_geom.get("ok", False)
+                checks["mobile_key_input_width"] = mobile_geom.get("keyWidth", 0)
+                checks["mobile_geometry"] = mobile_geom
                 # 8. Mobile canvas
                 record_shot(mpage, "08_mobile_390x844_canvas.png")
 
@@ -374,7 +496,7 @@ def main() -> int:
         "consoleErrors": console_errors,
         "consoleWarnings": console_warnings,
         "pageErrors": page_errors,
-        "ok": len(console_errors) == 0 and len(console_warnings) == 0 and len(page_errors) == 0 and len(screenshots) >= 10,
+        "ok": len(console_errors) == 0 and len(console_warnings) == 0 and len(page_errors) == 0 and len(screenshots) >= 12,
     }
     report_path = out_dir / "qa_report.json"
     report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
