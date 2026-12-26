@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -30,6 +30,13 @@ interface AuditLatencyTabProps {
   onRerunAudit: () => void;
   onAuditPolicySentinel: () => void;
 }
+
+const STATUS_SORT_ORDER: Record<AuditCheckResult["status"], number> = {
+  FAIL: 0,
+  WARN: 1,
+  PASS: 2,
+  SKIP: 3,
+};
 
 function matchesFilter(check: AuditCheckResult, filter: AuditFilter): boolean {
   switch (filter) {
@@ -63,6 +70,18 @@ export function AuditLatencyTab({
   const [filter, setFilter] = useState<AuditFilter>("all");
   const [expandedCode, setExpandedCode] = useState<string | null>(null);
 
+  // Issues-First auto-sort so WARN/FAIL always surface at the top of `All`
+  const filteredChecks = useMemo(() => {
+    if (!report) return [];
+    const list = report.checks.filter((c) => matchesFilter(c, filter));
+    if (filter === "all") {
+      return [...list].sort(
+        (a, b) => STATUS_SORT_ORDER[a.status] - STATUS_SORT_ORDER[b.status],
+      );
+    }
+    return list;
+  }, [report, filter]);
+
   if (!report && !isAuditing) {
     return (
       <div className="flex h-full flex-col items-center justify-center bg-[#0A0D13] p-6 text-center">
@@ -87,9 +106,10 @@ export function AuditLatencyTab({
   const manifestMs = report?.metrics.manifestMs ?? 0;
   const linksMs = report?.metrics.linksMs ?? 0;
   const networkMs = report?.metrics.networkMs ?? 0;
-  const maxBar = Math.max(1, manifestMs, linksMs, networkMs);
-  const totalChecks = report ? Math.max(1, report.passCount + report.warnCount + report.failCount) : 0;
-  const filteredChecks = report ? report.checks.filter((c) => matchesFilter(c, filter)) : [];
+  const totalChecks = report
+    ? Math.max(1, report.passCount + report.warnCount + report.failCount)
+    : 0;
+  const sumWaterfallMs = Math.max(1, manifestMs + linksMs + networkMs);
 
   const verdictMeta = (() => {
     if (!report) return { word: "Checking", cls: "text-slate-400" };
@@ -98,11 +118,26 @@ export function AuditLatencyTab({
     return { word: "Passed", cls: "text-emerald-400" };
   })();
 
-  const latencyBars = [
-    { label: "manifest", ms: manifestMs, cls: "bg-emerald-400 shadow-[0_0_10px_rgba(16,185,129,0.55)]" },
-    { label: "links", ms: linksMs, cls: "bg-sky-400/90 shadow-[0_0_10px_rgba(56,189,248,0.4)]" },
-    { label: "network", ms: networkMs, cls: "bg-teal-400 shadow-[0_0_10px_rgba(45,212,191,0.45)]" },
-  ].filter((bar) => bar.ms > 0);
+  const waterfallSegments = [
+    {
+      label: "manifest",
+      ms: manifestMs,
+      barCls: "bg-emerald-400",
+      dotCls: "bg-emerald-400",
+    },
+    {
+      label: "links",
+      ms: linksMs,
+      barCls: "bg-sky-400",
+      dotCls: "bg-sky-400",
+    },
+    {
+      label: "network",
+      ms: networkMs,
+      barCls: "bg-teal-300",
+      dotCls: "bg-teal-300",
+    },
+  ].filter((seg) => seg.ms > 0);
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-[#0A0D13]">
@@ -163,38 +198,56 @@ export function AuditLatencyTab({
               </div>
             </div>
 
-            <div className="flex items-center gap-3 font-mono text-[10px] tabular-nums">
-              <span className="text-emerald-400">{report.passCount} PASS</span>
-              <span className="text-[#8B95A5]">·</span>
-              <span className={report.warnCount > 0 ? "text-amber-400" : "text-[#8B95A5]"}>
-                {report.warnCount} WARN
-              </span>
-              <span className="text-[#8B95A5]">·</span>
-              <span className={report.failCount > 0 ? "text-rose-400" : "text-[#8B95A5]"}>
-                {report.failCount} FAIL
+            <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] tabular-nums">
+              <div className="flex items-center gap-2.5">
+                <span className="text-emerald-400">{report.passCount} PASS</span>
+                <span className="text-[#8B95A5]">·</span>
+                <span className={report.warnCount > 0 ? "text-amber-400" : "text-[#8B95A5]"}>
+                  {report.warnCount} WARN
+                </span>
+                <span className="text-[#8B95A5]">·</span>
+                <span className={report.failCount > 0 ? "text-rose-400" : "text-[#8B95A5]"}>
+                  {report.failCount} FAIL
+                </span>
+              </div>
+              <span className="rounded border border-white/[0.08] bg-white/[0.03] px-1.5 py-0.5 text-[9px] uppercase tracking-[0.06em] text-[#8B95A5]">
+                21 Browser Live
               </span>
             </div>
 
-            {/* Ultra-slim 3px glowing horizontal latency tracks (hidden cleanly when 0 ms) */}
-            {latencyBars.length > 0 && (
-              <div className="space-y-2 pt-1">
-                {latencyBars.map((bar) => (
-                  <div
-                    key={bar.label}
-                    className="grid grid-cols-[58px_1fr_62px] items-center gap-2.5 font-mono text-[10.5px]"
-                  >
-                    <span className="text-[#8B95A5]">{bar.label}</span>
-                    <div className="h-[3px] overflow-hidden rounded-full bg-white/[0.06]">
-                      <div
-                        className={`h-full rounded-full transition-all duration-500 ${bar.cls}`}
-                        style={{
-                          width: `${Math.max(4, Math.round((bar.ms / maxBar) * 100))}%`,
-                        }}
+            {/* Single sleek 8px Stacked Waterfall Bar */}
+            {waterfallSegments.length > 0 && (
+              <div className="space-y-2 pt-0.5">
+                <div
+                  className="flex h-[8px] w-full overflow-hidden rounded-full bg-white/[0.06]"
+                  role="img"
+                  aria-label={`Latency waterfall: manifest ${formatMs(manifestMs)}, links ${formatMs(linksMs)}, network ${formatMs(networkMs)}`}
+                >
+                  {waterfallSegments.map((seg, idx) => (
+                    <div
+                      key={seg.label}
+                      title={`${seg.label}: ${formatMs(seg.ms)}`}
+                      className={`h-full transition-all duration-500 ${seg.barCls} ${
+                        idx > 0 ? "border-l border-[#0A0D13]" : ""
+                      }`}
+                      style={{
+                        width: `${Math.max(4, (seg.ms / sumWaterfallMs) * 100)}%`,
+                      }}
+                    />
+                  ))}
+                </div>
+                <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 font-mono text-[10px] tabular-nums">
+                  {waterfallSegments.map((seg) => (
+                    <span key={seg.label} className="inline-flex items-center gap-1.5 text-slate-300">
+                      <span
+                        aria-hidden="true"
+                        className={`h-1.5 w-1.5 rounded-full ${seg.dotCls}`}
                       />
-                    </div>
-                    <span className="tabular-nums text-right text-slate-300">{formatMs(bar.ms)}</span>
-                  </div>
-                ))}
+                      <span className="text-[#8B95A5]">{seg.label}</span>
+                      <span>{formatMs(seg.ms)}</span>
+                    </span>
+                  ))}
+                </div>
               </div>
             )}
           </>
@@ -231,7 +284,7 @@ export function AuditLatencyTab({
         ))}
       </div>
 
-      {/* Borderless hairline check rows */}
+      {/* Borderless hairline check rows (Issues-First sorted with amber/rose left rails) */}
       <div className="relative min-h-0 flex-1">
         <div className="h-full divide-y divide-white/[0.045] overflow-y-auto pb-8">
           {isAuditing && !report && (
@@ -260,12 +313,22 @@ export function AuditLatencyTab({
                 <MinusCircle className="h-3.5 w-3.5 shrink-0 text-slate-600" strokeWidth={1.5} />
               );
 
+            const railCls =
+              check.status === "FAIL"
+                ? "border-l-2 border-l-rose-500 bg-rose-500/[0.04]"
+                : check.status === "WARN"
+                  ? "border-l-2 border-l-amber-400 bg-amber-500/[0.035]"
+                  : "border-l-2 border-l-transparent";
+
             return (
-              <div key={check.code} className="transition-colors hover:bg-white/[0.02]">
+              <div
+                key={check.code}
+                className={`transition-colors hover:bg-white/[0.025] ${railCls}`}
+              >
                 <button
                   type="button"
                   onClick={() => setExpandedCode(isOpen ? null : check.code)}
-                  className="flex w-full items-start gap-2 px-4 py-2.5 text-left"
+                  className="flex w-full items-start gap-2 px-3.5 py-2.5 text-left"
                 >
                   <span className="mt-0.5 text-[#8B95A5]">
                     {isOpen ? (

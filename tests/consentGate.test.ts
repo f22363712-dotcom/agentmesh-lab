@@ -126,7 +126,8 @@ describe("consentGate", () => {
     expect(serialized).not.toContain("415-555-0199");
     expect(serialized).not.toContain("4532 1234 5678 9010");
     expect(serialized).not.toContain("should_drop");
-    expect(result.passedFields).toEqual(["safe_meta"]);
+    expect(result.passedFields).toEqual([]);
+    expect(result.partiallyRedactedFields).toEqual(["safe_meta"]);
     expect(result.redactedReasons.length).toBeGreaterThanOrEqual(4);
     expect(result.blockedFields.some((b) => b.field === "undeclared_top" && b.reason === "not_in_allowlist")).toBe(true);
     expect(result.blockedFields.some((b) => b.field === "safe_meta.nested_email" && b.reason === "email_redacted")).toBe(true);
@@ -142,7 +143,87 @@ describe("consentGate", () => {
     );
     expect(result.passedFields).toEqual(["note"]);
     expect(result.redactedReasons).toEqual([
-      { field: "operator_email", rule: "PII: email", preview: "op***@example.org" },
+      { field: "operator_email", rule: "PII_EMAIL_MASKED", preview: "op***@example.org" },
     ]);
+  });
+
+  it("fails closed when nesting exceeds depth > 24 (P2 S-02)", () => {
+    let deep: Record<string, unknown> = { leak: "sensitive_value_deep" };
+    for (let i = 0; i < 27; i += 1) {
+      deep = { child: deep };
+    }
+    const result = scrubPayload({ root: deep }, ["root"]);
+    const serialized = JSON.stringify(result.sanitizedPayload);
+    expect(serialized).toContain("[REDACTED_MAX_DEPTH]");
+    expect(serialized).not.toContain("sensitive_value_deep");
+    expect(result.passedFields).toEqual([]);
+    expect(result.partiallyRedactedFields).toEqual(["root"]);
+    expect(result.redactedReasons.some((r) => r.rule === "MAX_DEPTH_BLOCKED")).toBe(true);
+  });
+
+  it("denies all fields by default when allowedFields is omitted on ConsentGate.request (P2 S-02)", async () => {
+    const gate = new ConsentGate();
+    const pendingPromise = gate.request({
+      actionName: "unlisted_dispatch",
+      targetOrigin: "https://example.org",
+      effect: "irreversible",
+      args: { secret_field: "must_strip", foo: "bar" },
+    });
+    const req = gate.getPending()[0];
+    expect(req.passedFields).toEqual([]);
+    expect(req.argsPreview).toEqual({});
+    expect(req.blockedFields).toHaveLength(2);
+    gate.decide(req.id, "denied");
+    const resolved = await pendingPromise;
+    expect(resolved.sanitizedArgs).toEqual({});
+  });
+
+  it("scrubs numeric card numbers, unseparated E.164/CN phones, and canary_demo_ tokens (P2 S-02)", () => {
+    const result = scrubPayload(
+      {
+        safe_count: 3,
+        card_num: 4111222233334444,
+        cn_phone: "+8613800138000",
+        us_phone: "+14155552671",
+        canary: "canary_demo_token_9x72",
+        nested: { num: 4111222233334444, phone: "+8613800138000" },
+      },
+      ["safe_count", "card_num", "cn_phone", "us_phone", "canary", "nested"],
+    );
+    expect(result.passedFields).toEqual(["safe_count"]);
+    expect(result.partiallyRedactedFields).toEqual(["nested"]);
+    expect(result.sanitizedPayload.card_num).toBeUndefined();
+    expect(result.sanitizedPayload.cn_phone).toBeUndefined();
+    expect(result.sanitizedPayload.us_phone).toBeUndefined();
+    expect(result.sanitizedPayload.canary).toBeUndefined();
+    expect(JSON.stringify(result.sanitizedPayload.nested)).toBe(
+      JSON.stringify({ num: "[REDACTED_CARD]", phone: "[REDACTED_PHONE]" }),
+    );
+    expect(result.redactedReasons.some((r) => r.rule === "CANARY_SECRET_BLOCKED")).toBe(true);
+    expect(result.redactedReasons.some((r) => r.rule === "PII_CARD_BLOCKED")).toBe(true);
+    expect(result.redactedReasons.some((r) => r.rule === "PII_PHONE_MASKED")).toBe(true);
+  });
+
+  it("records partiallyRedactedFields on immutable ConsentAuditEntry ledger", async () => {
+    const gate = new ConsentGate();
+    const p = gate.request({
+      actionName: "dispatch_nested",
+      targetOrigin: "https://example.org",
+      effect: "irreversible",
+      args: {
+        clean_flag: "ok",
+        meta: { contact: "ops-demo@example.invalid", note: "safe" },
+      },
+      allowedFields: ["clean_flag", "meta"],
+    });
+    const req = gate.getPending()[0];
+    expect(req.passedFields).toEqual(["clean_flag"]);
+    expect(req.partiallyRedactedFields).toEqual(["meta"]);
+    gate.decide(req.id, "approved");
+    await p;
+    const entry = gate.getAuditLedger()[0];
+    expect(entry.passedFields).toEqual(["clean_flag"]);
+    expect(entry.partiallyRedactedFields).toEqual(["meta"]);
+    expect(Object.isFrozen(entry)).toBe(true);
   });
 });

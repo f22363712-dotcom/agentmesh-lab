@@ -10,12 +10,9 @@ interface TracesDiffTabProps {
   onSelectRunA: (id: string) => void;
   onSelectRunB: (id: string) => void;
   onRunBaseline: () => void;
+  onHighlightNode?: (nodeId: string | null) => void;
+  canvasNodeIds?: ReadonlySet<string>;
   siteCount?: number;
-}
-
-function formatRunDuration(ms: number): string {
-  if (ms >= 1000) return `${(ms / 1000).toFixed(1)}s`;
-  return formatMs(ms);
 }
 
 function formatRunClock(iso: string): string {
@@ -32,7 +29,7 @@ function formatRunClock(iso: string): string {
 
 function formatCompactRunLabel(snapshot: RunSnapshot, runNumber: number): string {
   const clock = formatRunClock(snapshot.startedAt);
-  const dur = formatRunDuration(snapshot.totalDurationMs);
+  const dur = formatMs(snapshot.machineDurationMs ?? snapshot.totalDurationMs);
   return clock ? `#${runNumber} · ${clock} · ${dur}` : `#${runNumber} · ${dur}`;
 }
 
@@ -48,6 +45,8 @@ export function TracesDiffTab({
   onSelectRunA,
   onSelectRunB,
   onRunBaseline,
+  onHighlightNode,
+  canvasNodeIds,
   siteCount,
 }: TracesDiffTabProps) {
   const effectiveA = useMemo(
@@ -91,6 +90,26 @@ export function TracesDiffTab({
   const changedNodesCount = diff ? diff.nodeDiffs.filter((n) => n.statusChanged).length : 0;
   const changedConsentCount = diff ? diff.consentDiffs.filter((c) => c.changed).length : 0;
 
+  // Never paint "faster because denied/aborted" in emerald green.
+  const isDifferentOutcome = Boolean(diff?.statusChanged);
+  const durationDeltaColor = !diff
+    ? "text-slate-200"
+    : isDifferentOutcome
+      ? "text-[#E2E8F0]"
+      : diff.totalDurationDeltaMs <= 0 && diff.statusB === "completed"
+        ? "text-emerald-400"
+        : "text-amber-400";
+
+  const durationSubLabel = !diff
+    ? ""
+    : isDifferentOutcome
+      ? diff.statusB === "cancelled"
+        ? "(early exit: denied)"
+        : `(status: ${formatStepStatus(diff.statusB)})`
+      : diff.totalDurationDeltaMs <= 0
+        ? "same outcome · faster"
+        : "same outcome · slower";
+
   return (
     <div className="flex h-full min-h-0 flex-col bg-[#0A0D13]">
       {/* Run selector dropdowns */}
@@ -130,16 +149,17 @@ export function TracesDiffTab({
         <div className="relative min-h-0 flex-1">
           <div className="h-full space-y-5 overflow-y-auto px-4 py-4 pb-8">
             {/* Sharp 3-column unboxed KPI strip separated by vertical hairlines */}
-            <div className="grid grid-cols-[1.05fr_0.9fr_1.2fr] divide-x divide-white/[0.07] border-b border-white/[0.06] pb-4">
+            <div className="grid grid-cols-[1.15fr_0.85fr_1.1fr] divide-x divide-white/[0.07] border-b border-white/[0.06] pb-4">
               <div className="pr-2.5">
                 <div className="spec-label">DURATION Δ</div>
                 <div
-                  className={`mt-1.5 hero-num font-mono text-[15px] font-semibold ${
-                    diff.totalDurationDeltaMs <= 0 ? "text-emerald-400" : "text-amber-400"
-                  }`}
+                  className={`mt-1.5 hero-num font-mono text-[15px] font-semibold ${durationDeltaColor}`}
                 >
                   {diff.totalDurationDeltaMs > 0 ? "+" : ""}
                   {formatMs(diff.totalDurationDeltaMs)}
+                </div>
+                <div className="mt-0.5 font-mono text-[9.5px] leading-tight text-[#8B95A5]">
+                  {durationSubLabel}
                 </div>
               </div>
 
@@ -157,7 +177,7 @@ export function TracesDiffTab({
                 <div className="mt-1.5 hero-num font-mono text-[15px] font-semibold text-slate-100">
                   {changedConsentCount}
                   <span className="text-[#8B95A5]">/{Math.max(1, diff.consentDiffs.length)}</span>
-                  <span className="ml-1 text-[11px] font-normal text-slate-300">changed</span>
+                  <span className="ml-1 text-[10.5px] font-normal text-slate-300">changed</span>
                 </div>
                 <div className="mt-0.5 font-mono text-[9.5px] leading-tight text-[#8B95A5] whitespace-nowrap">
                   {diff.consentDiffs.length > 0
@@ -167,28 +187,46 @@ export function TracesDiffTab({
               </div>
             </div>
 
-            {/* Per-node comparison rows */}
+            {/* Per-node comparison rows with dynamic @node-id chips */}
             <div className="space-y-2">
               <div>
                 <div className="spec-label">Pipeline Steps ({diff.nodeDiffs.length})</div>
                 <div className="mt-1 text-[11px] text-[#8B95A5]">
                   {typeof siteCount === "number"
-                    ? `Internal execution steps for the ${siteCount}-site flow`
-                    : "Internal execution steps for this flow"}
+                    ? `DAG steps for the ${siteCount}-site canvas topology`
+                    : "DAG execution steps for this flow"}
                 </div>
               </div>
               <div className="divide-y divide-white/[0.045]">
                 {diff.nodeDiffs.map((nd) => {
-                  const deltaColor =
-                    nd.latencyDeltaMs < 0
+                  const isCanvasMatch = canvasNodeIds?.has(nd.nodeId) ?? false;
+                  const deltaColor = nd.statusChanged
+                    ? "text-[#E2E8F0]"
+                    : nd.latencyDeltaMs < 0
                       ? "text-emerald-400"
                       : nd.latencyDeltaMs > 0
                         ? "text-amber-400"
                         : "text-[#8B95A5]";
                   return (
-                    <div key={nd.nodeId} className="py-2.5 text-[11.5px]">
+                    <div
+                      key={nd.nodeId}
+                      onMouseEnter={() => isCanvasMatch && onHighlightNode?.(nd.nodeId)}
+                      onMouseLeave={() => onHighlightNode?.(null)}
+                      className="rounded px-1 -mx-1 py-2.5 text-[11.5px] transition-colors hover:bg-white/[0.025]"
+                    >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="truncate font-medium text-slate-200">{nd.label}</span>
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate font-medium text-slate-200">{nd.label}</span>
+                          <span
+                            className={`shrink-0 rounded border px-1.5 py-0.5 font-mono text-[9px] leading-none ${
+                              isCanvasMatch
+                                ? "border-emerald-400/25 bg-emerald-500/10 text-emerald-300"
+                                : "border-white/[0.08] bg-white/[0.03] text-[#8B95A5]"
+                            }`}
+                          >
+                            @{nd.nodeId}
+                          </span>
+                        </div>
                         <span className={`shrink-0 tabular-nums font-mono text-[10.5px] ${deltaColor}`}>
                           {nd.latencyDeltaMs > 0 ? "+" : ""}
                           {formatMs(nd.latencyDeltaMs)}
@@ -203,7 +241,9 @@ export function TracesDiffTab({
                               nd.statusChanged
                                 ? nd.statusB === "cancelled" || nd.statusB === "error"
                                   ? "font-semibold text-rose-400"
-                                  : "font-semibold text-emerald-400"
+                                  : nd.statusB === "skipped"
+                                    ? "font-semibold text-slate-300"
+                                    : "font-semibold text-emerald-400"
                                 : "text-slate-300"
                             }
                           >
@@ -211,7 +251,7 @@ export function TracesDiffTab({
                           </span>
                         </span>
                         <span className="tabular-nums">
-                          {nd.latencyAMs.toLocaleString("en-US")} → {formatMs(nd.latencyBMs)}
+                          {formatMs(nd.latencyAMs)} → {formatMs(nd.latencyBMs)}
                         </span>
                       </div>
                     </div>
@@ -261,32 +301,32 @@ export function TracesDiffTab({
               <div className="spec-label">Output Diff</div>
               <div className="obsidian-well max-h-[240px] overflow-auto rounded-lg font-mono text-[10.5px] leading-relaxed">
                 {diff.outputDiff.map((line, idx) => (
-                    <div
-                      key={`${idx}-${line.kind}`}
-                      className={`flex items-start gap-2 px-2.5 py-1 ${
+                  <div
+                    key={`${idx}-${line.kind}`}
+                    className={`flex items-start gap-2 px-2.5 py-1 ${
+                      line.kind === "added"
+                        ? "bg-[#071A14] text-emerald-200"
+                        : line.kind === "removed"
+                          ? "bg-[#240D12] text-rose-200"
+                          : "text-slate-400"
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`w-3 shrink-0 select-none text-center font-semibold ${
                         line.kind === "added"
-                          ? "bg-[#071A14] text-emerald-200"
+                          ? "text-emerald-400"
                           : line.kind === "removed"
-                            ? "bg-[#240D12] text-rose-200"
-                            : "text-slate-400"
+                            ? "text-rose-400"
+                            : "text-slate-700"
                       }`}
                     >
-                      <span
-                        aria-hidden="true"
-                        className={`w-3 shrink-0 select-none text-center font-semibold ${
-                          line.kind === "added"
-                            ? "text-emerald-400"
-                            : line.kind === "removed"
-                              ? "text-rose-400"
-                              : "text-slate-700"
-                        }`}
-                      >
-                        {line.kind === "added" ? "+" : line.kind === "removed" ? "−" : "·"}
-                      </span>
-                      <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">
-                        {line.text}
-                      </span>
-                    </div>
+                      {line.kind === "added" ? "+" : line.kind === "removed" ? "−" : "·"}
+                    </span>
+                    <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">
+                      {line.text}
+                    </span>
+                  </div>
                 ))}
               </div>
             </div>

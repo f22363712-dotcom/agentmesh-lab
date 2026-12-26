@@ -1,35 +1,101 @@
 import { useEffect } from "react";
-import { Check, Lock, ShieldAlert, X } from "lucide-react";
+import { Check, Eye, Lock, ShieldAlert, X } from "lucide-react";
 import type { ConsentRequest } from "../core/consentGate";
 
 interface ConsentModalProps {
   request: ConsentRequest | null;
+  minimized?: boolean;
+  onMinimize?: () => void;
   onApprove: (id: string) => void;
   onDeny: (id: string) => void;
 }
 
-const BLOCK_REASON_LABELS: Record<string, string> = {
-  not_in_allowlist: "Not in sly_data allowlist",
-  secret_detected: "Secret/API key blocked",
-  payment_number_detected: "Payment card pattern blocked",
-  email_redacted: "Email redacted",
+const REASON_RULE_MAP: Record<string, string> = {
+  not_in_allowlist: "STRIPPED_UNLISTED",
+  secret_detected: "SECRET_BLOCKED",
+  canary_detected: "CANARY_SECRET_BLOCKED",
+  payment_number_detected: "PII_CARD_BLOCKED",
+  email_redacted: "PII_EMAIL_MASKED",
+  phone_redacted: "PII_PHONE_MASKED",
 };
 
-function renderBreakableUrl(url: string) {
-  const parts = url.split("/");
-  return parts.map((part, idx) => (
-    <span key={`${idx}-${part}`}>
-      {part}
-      {idx < parts.length - 1 && (
-        <>
-          /<wbr />
-        </>
-      )}
-    </span>
-  ));
+function resolveIdentity(targetOrigin: string): {
+  origin: string;
+  endpointPath: string;
+  isSameOrigin: boolean;
+} {
+  const currentOrigin =
+    typeof window !== "undefined" && window.location?.origin?.startsWith("http")
+      ? window.location.origin
+      : "https://f22363712-dotcom.github.io";
+
+  if (/^https?:\/\//i.test(targetOrigin)) {
+    try {
+      const parsed = new URL(targetOrigin);
+      return {
+        origin: parsed.origin,
+        endpointPath: parsed.pathname + parsed.search,
+        isSameOrigin: parsed.origin === currentOrigin,
+      };
+    } catch {
+      return { origin: targetOrigin, endpointPath: "/", isSameOrigin: false };
+    }
+  }
+
+  return {
+    origin: currentOrigin,
+    endpointPath: targetOrigin || "/",
+    isSameOrigin: true,
+  };
 }
 
-export function ConsentModal({ request, onApprove, onDeny }: ConsentModalProps) {
+function formatContractValue(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean" || value === null) {
+    return String(value);
+  }
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
+function getRuleBadgeClasses(rule: string): string {
+  switch (rule) {
+    case "ALLOWLIST_PASS":
+      return "border-emerald-500/30 bg-emerald-500/10 text-emerald-300";
+    case "PARTIAL_REDACT":
+      return "border-amber-500/30 bg-amber-500/10 text-amber-300";
+    case "CANARY_SECRET_BLOCKED":
+      return "border-fuchsia-500/35 bg-fuchsia-500/12 text-fuchsia-300";
+    case "SECRET_BLOCKED":
+    case "MAX_DEPTH_BLOCKED":
+    case "PII_CARD_BLOCKED":
+      return "border-rose-500/35 bg-rose-500/12 text-rose-300";
+    case "PII_EMAIL_MASKED":
+    case "PII_PHONE_MASKED":
+      return "border-amber-500/30 bg-amber-500/10 text-amber-300";
+    default:
+      return "border-slate-500/30 bg-slate-500/10 text-slate-300";
+  }
+}
+
+interface ContractRow {
+  readonly key: string;
+  readonly field: string;
+  readonly valueText: string;
+  readonly rule: string;
+  readonly kind: "pass" | "partial" | "blocked";
+}
+
+export function ConsentModal({
+  request,
+  minimized = false,
+  onMinimize,
+  onApprove,
+  onDeny,
+}: ConsentModalProps) {
   useEffect(() => {
     if (!request) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -42,15 +108,64 @@ export function ConsentModal({ request, onApprove, onDeny }: ConsentModalProps) 
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [request, onDeny]);
 
-  if (!request) return null;
+  if (!request || minimized) return null;
+
+  const identity = resolveIdentity(request.targetOrigin);
+  const partialSet = new Set(request.partiallyRedactedFields ?? []);
+
+  const rows: ContractRow[] = [];
+
+  for (const field of request.passedFields) {
+    const rawVal = request.argsPreview[field];
+    rows.push({
+      key: `pass-${field}`,
+      field,
+      valueText: formatContractValue(rawVal),
+      rule: "ALLOWLIST_PASS",
+      kind: "pass",
+    });
+  }
+
+  for (const field of partialSet) {
+    const rawVal = request.argsPreview[field];
+    rows.push({
+      key: `partial-${field}`,
+      field,
+      valueText: formatContractValue(rawVal),
+      rule: "PARTIAL_REDACT",
+      kind: "partial",
+    });
+  }
+
+  const reasonByField = new Map(
+    request.redactedReasons.map((r) => [r.field, r]),
+  );
+
+  request.blockedFields.forEach((blocked, idx) => {
+    const meta = reasonByField.get(blocked.field);
+    const rule =
+      meta?.rule && /^[A-Z0-9_]+$/.test(meta.rule)
+        ? meta.rule
+        : (REASON_RULE_MAP[blocked.reason] ?? blocked.reason.toUpperCase());
+    const preview = meta?.preview
+      ? `${meta.preview} → dropped`
+      : "[dropped by policy]";
+    rows.push({
+      key: `blocked-${blocked.field}-${blocked.reason}-${idx}`,
+      field: blocked.field,
+      valueText: preview,
+      rule,
+      kind: "blocked",
+    });
+  });
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-md">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#04070A]/62 p-4 backdrop-blur-md">
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="consent-modal-title"
-        className="obsidian-surface w-full max-w-[560px] overflow-hidden rounded-2xl border-t-amber-400/50 shadow-[0_0_60px_-20px_rgba(245,158,11,0.35),0_28px_70px_-15px_rgba(0,0,0,0.92)]"
+        className="obsidian-surface w-full max-w-[660px] overflow-hidden rounded-2xl border-t-amber-400/50 shadow-[0_0_64px_-22px_rgba(245,158,11,0.4),0_28px_70px_-15px_rgba(0,0,0,0.92)]"
       >
         {/* Header */}
         <div className="flex items-start justify-between gap-3 px-6 pt-5 pb-4">
@@ -58,91 +173,164 @@ export function ConsentModal({ request, onApprove, onDeny }: ConsentModalProps) 
             <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/10 text-amber-400 ring-1 ring-amber-400/25">
               <ShieldAlert className="h-4.5 w-4.5" strokeWidth={1.5} />
             </div>
-            <div>
-              <h2
-                id="consent-modal-title"
-                className="text-[15.5px] font-semibold tracking-tight text-slate-50"
-              >
-                Approve Cross-Site Action
-              </h2>
-              <p className="mt-0.5 text-[12px] leading-snug text-slate-400">{request.reason}</p>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2
+                  id="consent-modal-title"
+                  className="text-[15.5px] font-semibold tracking-tight text-slate-50"
+                >
+                  Approve Cross-Site Action
+                </h2>
+                <span className="inline-flex h-[22px] items-center rounded-full border border-amber-400/35 bg-amber-500/10 px-2 font-mono text-[9.5px] font-medium uppercase tracking-[0.1em] text-amber-300">
+                  EFFECT: {request.effect.toUpperCase()}
+                </span>
+              </div>
+              <p className="mt-1 text-[12px] leading-snug text-slate-400">{request.reason}</p>
             </div>
           </div>
-          <span className="shrink-0 font-mono text-[9.5px] uppercase tracking-[0.12em] text-amber-400">
-            EFFECT: {request.effect.toUpperCase()}
-          </span>
+
+          {onMinimize && (
+            <button
+              type="button"
+              onClick={onMinimize}
+              title="Minimize to inspect canvas (keeps gate paused)"
+              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-white/[0.06] px-2.5 py-1 text-[11px] font-medium text-slate-300 transition-colors hover:bg-white/[0.11] hover:text-slate-100"
+            >
+              <Eye className="h-3 w-3" strokeWidth={1.6} />
+              <span className="hidden sm:inline">Peek Canvas</span>
+            </button>
+          )}
         </div>
 
         {/* Body */}
-        <div className="space-y-5 px-6 pb-5 text-[12.5px]">
-          {/* Recessed target origin well */}
-          <div className="obsidian-well space-y-2.5 rounded-xl px-4 py-3">
-            <div>
-              <div className="spec-label">Action</div>
-              <div className="mt-1 font-mono text-[12px] font-medium text-slate-100">
-                {request.actionName}
+        <div className="space-y-4 px-6 pb-5 text-[12.5px]">
+          {/* Split Origin Identity vs Endpoint / Tool Card */}
+          <div className="obsidian-well grid grid-cols-1 gap-3 rounded-xl px-4 py-3 sm:grid-cols-2 sm:gap-4 sm:divide-x sm:divide-white/[0.06]">
+            <div className="min-w-0">
+              <div className="flex items-center justify-between gap-2">
+                <span className="spec-label">Origin</span>
+                <span
+                  className={`shrink-0 rounded-full border px-1.5 py-0.5 font-mono text-[8.5px] uppercase tracking-[0.06em] ${
+                    identity.isSameOrigin
+                      ? "border-sky-400/30 bg-sky-500/10 text-sky-300"
+                      : "border-emerald-400/30 bg-emerald-500/10 text-emerald-300"
+                  }`}
+                >
+                  {identity.isSameOrigin ? "Same-Origin Companion" : "Cross-Site Origin"}
+                </span>
+              </div>
+              <div
+                title={identity.origin}
+                className="mt-1.5 truncate font-mono text-[11.5px] font-medium text-slate-100"
+              >
+                {identity.origin}
               </div>
             </div>
-            <div className="border-t border-white/[0.06] pt-2.5">
-              <div className="spec-label">Target Origin</div>
-              <div className="mt-1 break-words font-mono text-[11px] text-slate-300">
-                {renderBreakableUrl(request.targetOrigin)}
+
+            <div className="min-w-0 sm:pl-4">
+              <div className="spec-label">Endpoint / Tool</div>
+              <div
+                title={`${identity.endpointPath} · ${request.actionName}`}
+                className="mt-1.5 break-all font-mono text-[11px] text-slate-300"
+              >
+                <span>{identity.endpointPath}</span>
+                <span className="mx-1.5 text-slate-600">·</span>
+                <span className="font-semibold text-amber-200">{request.actionName}</span>
               </div>
             </div>
           </div>
 
-          {/* Two-column unboxed field diff separated by a vertical hairline */}
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 sm:gap-0 sm:divide-x sm:divide-white/[0.08]">
-            <div className="sm:pr-5">
-              <div className="font-mono text-[10px] uppercase tracking-[0.12em] text-emerald-400">
-                Included ({request.passedFields.length})
-              </div>
-              <ul className="mt-2.5 space-y-1.5">
-                {request.passedFields.length > 0 ? (
-                  request.passedFields.map((field) => (
-                    <li
-                      key={field}
-                      className="flex items-center gap-2 font-mono text-[11.5px] text-emerald-200"
-                    >
-                      <Check className="h-3 w-3 shrink-0 text-emerald-400" strokeWidth={2} />
-                      <span className="truncate">{field}</span>
-                    </li>
-                  ))
-                ) : (
-                  <li className="text-[11.5px] text-slate-400">None</li>
+          {/* Unified 3-column Stripe-Webhook-style Outbound Payload Contract Table */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="spec-label">Outbound Payload Contract</span>
+              <span className="font-mono text-[10px] tabular-nums text-[#8B95A5]">
+                <span className="text-emerald-400">{request.passedFields.length} pass</span>
+                {partialSet.size > 0 && (
+                  <>
+                    {" · "}
+                    <span className="text-amber-400">{partialSet.size} partial</span>
+                  </>
                 )}
-              </ul>
+                {" · "}
+                <span className={request.blockedFields.length > 0 ? "text-rose-400" : "text-[#8B95A5]"}>
+                  {request.blockedFields.length} redacted
+                </span>
+              </span>
             </div>
 
-            <div className="sm:pl-5">
-              <div className="font-mono text-[10px] uppercase tracking-[0.12em] text-rose-400">
-                Redacted ({request.blockedFields.length})
+            <div className="obsidian-well overflow-hidden rounded-xl">
+              <div className="max-h-[260px] overflow-auto">
+                <table className="w-full border-collapse text-left font-mono text-[11px]">
+                  <thead className="sticky top-0 z-10 border-b border-white/[0.07] bg-[#0B0E15]/95 text-[9.5px] uppercase tracking-[0.1em] text-[#8B95A5] backdrop-blur-sm">
+                    <tr>
+                      <th className="px-3 py-2 font-medium">Field</th>
+                      <th className="px-3 py-2 font-medium">Value / Masked Preview</th>
+                      <th className="px-3 py-2 text-right font-medium">Policy Rule</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/[0.05]">
+                    {rows.length === 0 ? (
+                      <tr>
+                        <td colSpan={3} className="px-3 py-5 text-center font-sans text-[12px] text-slate-400">
+                          No outbound fields attached to this action.
+                        </td>
+                      </tr>
+                    ) : (
+                      rows.map((row) => (
+                        <tr
+                          key={row.key}
+                          className={
+                            row.kind === "blocked"
+                              ? "bg-rose-500/[0.03]"
+                              : row.kind === "partial"
+                                ? "bg-amber-500/[0.03]"
+                                : ""
+                          }
+                        >
+                          <td className="align-top px-3 py-2.5 whitespace-nowrap">
+                            <span className="inline-flex items-center gap-1.5">
+                              {row.kind === "pass" ? (
+                                <Check className="h-3 w-3 shrink-0 text-emerald-400" strokeWidth={2.2} />
+                              ) : row.kind === "partial" ? (
+                                <ShieldAlert className="h-3 w-3 shrink-0 text-amber-400" strokeWidth={1.8} />
+                              ) : (
+                                <Lock className="h-3 w-3 shrink-0 text-rose-400" strokeWidth={1.7} />
+                              )}
+                              <span
+                                className={
+                                  row.kind === "blocked"
+                                    ? "text-rose-200/85 line-through decoration-rose-400/50"
+                                    : row.kind === "partial"
+                                      ? "text-amber-200"
+                                      : "text-emerald-100"
+                                }
+                              >
+                                {row.field}
+                              </span>
+                            </span>
+                          </td>
+                          <td
+                            className={`max-w-[260px] align-top break-words px-3 py-2.5 leading-snug ${
+                              row.kind === "blocked" ? "text-rose-300/75" : "text-slate-200"
+                            }`}
+                          >
+                            {row.valueText}
+                          </td>
+                          <td className="align-top px-3 py-2.5 text-right whitespace-nowrap">
+                            <span
+                              className={`inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[9.5px] font-medium tracking-[0.04em] ${getRuleBadgeClasses(row.rule)}`}
+                            >
+                              {row.rule}
+                            </span>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
               </div>
-              <ul className="mt-2.5 space-y-1.5">
-                {request.blockedFields.length > 0 ? (
-                  request.blockedFields.map((blocked) => (
-                    <li
-                      key={`${blocked.field}-${blocked.reason}`}
-                      title={BLOCK_REASON_LABELS[blocked.reason] ?? blocked.reason}
-                      className="flex items-center gap-2 font-mono text-[11.5px] text-rose-300/80 line-through decoration-rose-400/50"
-                    >
-                      <Lock className="h-3 w-3 shrink-0 text-rose-400" strokeWidth={1.5} />
-                      <span className="truncate">{blocked.field}</span>
-                    </li>
-                  ))
-                ) : (
-                  <li className="text-[11.5px] text-slate-400">No fields redacted.</li>
-                )}
-              </ul>
             </div>
-          </div>
-
-          {/* Arguments preview expanded by default for transparent HITL inspection (P4) */}
-          <div className="border-t border-white/[0.06] pt-3">
-            <div className="spec-label">Arguments Preview</div>
-            <pre className="obsidian-well mt-2 max-h-32 overflow-y-auto rounded-lg p-3 font-mono text-[11px] leading-relaxed text-slate-300">
-              {JSON.stringify(request.argsPreview, null, 2)}
-            </pre>
           </div>
         </div>
 

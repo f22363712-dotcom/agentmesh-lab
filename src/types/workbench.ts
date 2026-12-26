@@ -46,6 +46,7 @@ export const LIVE_CI_ACTIONS_URL =
 
 export interface MeshEdgeData extends Record<string, unknown> {
   fullFields?: string;
+  edgeState?: "idle" | "running" | "consent" | "done" | "blocked" | "skipped";
 }
 
 export interface AgentNodeData extends Record<string, unknown> {
@@ -57,10 +58,16 @@ export interface AgentNodeData extends Record<string, unknown> {
   description: string;
   status: NodeRunStatus;
   latencyMs?: number | null;
+  probeMs?: number | null;
+  humanWaitMs?: number | null;
   auditLatencyMs?: number | null;
   statusNote?: string;
   passCount?: number | null;
   failCount?: number | null;
+  agents?: number;
+  agentTools?: number;
+  cors?: string;
+  keyTool?: string;
   removable?: boolean;
   orientation?: CanvasOrientation;
   hasIncoming?: boolean;
@@ -68,6 +75,7 @@ export interface AgentNodeData extends Record<string, unknown> {
   slyDataAllowed?: string[];
   onAuditNode?: (nodeId: string) => void;
   onRemoveNode?: (nodeId: string) => void;
+  onReviewGate?: (nodeId: string) => void;
 }
 
 export type MeshFlowNode = Node<AgentNodeData, "agentNode">;
@@ -123,11 +131,11 @@ export function getNodePositionForIndex(
   orientation: CanvasOrientation,
 ): { x: number; y: number } {
   if (orientation === "vertical") {
-    return { x: 0, y: idx * 178 };
+    return { x: 0, y: idx * 190 };
   }
   const col = idx % 3;
   const row = Math.floor(idx / 3);
-  return { x: col * 356, y: row * 184 };
+  return { x: col * 372, y: row * 196 };
 }
 
 function makeOrchestratorNode(
@@ -151,7 +159,13 @@ function makeOrchestratorNode(
         "Primary front agent coordinating audits, topology checks, and consent-gated dispatches.",
       status: "idle",
       latencyMs: null,
+      probeMs: null,
+      humanWaitMs: null,
       auditLatencyMs: null,
+      agents: 4,
+      agentTools: 6,
+      cors: "*",
+      keyTool: "dispatch_peer_workflow()",
       removable: false,
       orientation,
       slyDataAllowed: ["selected_peer_id", "last_audit_summary", "active_node_count"],
@@ -171,6 +185,16 @@ function makePeerNode(
       : (VERIFIED_PEERS.find((p) => p.id === peerId) ?? COMPANION_POLICY_SENTINEL);
   const isVertical = orientation === "vertical";
   const isCompanion = peer.category === "companion";
+  const keyTool =
+    peer.id === "policy_sentinel"
+      ? "screen_payload_fields()"
+      : peer.id === "agent_customs"
+        ? "inspect_customs()"
+        : peer.id === "nanda_seal_verifier"
+          ? "verify_seal()"
+          : peer.id === "shutdown_clerk"
+            ? "check_readiness()"
+            : "inspect_manifest()";
   return {
     id: peer.id,
     type: "agentNode",
@@ -186,7 +210,13 @@ function makePeerNode(
       description: peer.description,
       status: "idle",
       latencyMs: null,
+      probeMs: null,
+      humanWaitMs: null,
       auditLatencyMs: null,
+      agents: peer.agents,
+      agentTools: peer.agentTools,
+      cors: peer.cors,
+      keyTool,
       removable: options?.removable ?? !isCompanion,
       orientation,
       slyDataAllowed: options?.slyDataAllowed ?? ["manifest_verdict", "risk_flags"],
@@ -204,24 +234,24 @@ export function buildPresetGraph(
     const nodes: MeshFlowNode[] = [
       makeOrchestratorNode(
         orientation,
-        isVertical ? { x: 0, y: 0 } : { x: 0, y: 152 },
+        isVertical ? { x: 0, y: 0 } : { x: 0, y: 176 },
       ),
       makePeerNode(
         "policy_sentinel",
         orientation,
-        isVertical ? { x: 0, y: 178 } : { x: 384, y: 0 },
+        isVertical ? { x: 0, y: 196 } : { x: 396, y: 0 },
         { role: "Auditor", removable: false, slyDataAllowed: ["last_audit_summary", "risk_flags"] },
       ),
       makePeerNode(
         "agent_customs",
         orientation,
-        isVertical ? { x: 0, y: 356 } : { x: 384, y: 152 },
+        isVertical ? { x: 0, y: 392 } : { x: 396, y: 176 },
         { role: "Peer", removable: true, slyDataAllowed: ["manifest_verdict", "risk_flags"] },
       ),
       makePeerNode(
         "nanda_seal_verifier",
         orientation,
-        isVertical ? { x: 0, y: 534 } : { x: 384, y: 304 },
+        isVertical ? { x: 0, y: 588 } : { x: 396, y: 352 },
         { role: "Peer", removable: true, slyDataAllowed: ["manifest_verdict", "trust_seal"] },
       ),
     ];
@@ -232,7 +262,7 @@ export function buildPresetGraph(
         target: "policy_sentinel",
         type: "labeledMesh",
         label: "audit summary",
-        data: { fullFields: "sly_data allowlist: last_audit_summary, selected_peer_id" },
+        data: { fullFields: "POST · scrubbed_summary (last_audit_summary, selected_peer_id)" },
         style: { stroke: "#64748B", strokeWidth: 1.5 },
       },
       {
@@ -241,7 +271,7 @@ export function buildPresetGraph(
         target: "agent_customs",
         type: "labeledMesh",
         label: "manifest check",
-        data: { fullFields: "sly_data allowlist: risk_flags, manifest_verdict" },
+        data: { fullFields: "GET · manifest_check (risk_flags, manifest_verdict)" },
         style: { stroke: "#64748B", strokeWidth: 1.5 },
       },
       {
@@ -250,7 +280,7 @@ export function buildPresetGraph(
         target: "nanda_seal_verifier",
         type: "labeledMesh",
         label: "trust seal",
-        data: { fullFields: "sly_data allowlist: manifest_verdict, trust_seal" },
+        data: { fullFields: "GET · trust_seal (manifest_verdict, trust_seal)" },
         style: { stroke: "#64748B", strokeWidth: 1.5 },
       },
     ];
@@ -263,7 +293,7 @@ export function buildPresetGraph(
       makePeerNode(
         "shutdown_clerk",
         orientation,
-        isVertical ? { x: 0, y: 178 } : { x: 396, y: 0 },
+        isVertical ? { x: 0, y: 196 } : { x: 396, y: 0 },
         { role: "Peer", removable: false, slyDataAllowed: ["manifest_verdict", "risk_flags"] },
       ),
     ];
@@ -274,26 +304,39 @@ export function buildPresetGraph(
         target: "shutdown_clerk",
         type: "labeledMesh",
         label: "manifest bench",
-        data: { fullFields: "sly_data allowlist: manifest_verdict, risk_flags" },
+        data: { fullFields: "GET · manifest_bench (manifest_verdict, risk_flags)" },
         style: { stroke: "#64748B", strokeWidth: 1.5 },
       },
     ];
     return { nodes, edges };
   }
 
-  // Default: Compliance Trio
+  // Default: Compliance Trio — honest 1 -> 2 fan-out matching real concurrent DAG execution
   const nodes: MeshFlowNode[] = [
-    makeOrchestratorNode(orientation, getNodePositionForIndex(0, orientation)),
-    makePeerNode("policy_sentinel", orientation, getNodePositionForIndex(1, orientation), {
-      role: "Auditor",
-      removable: false,
-      slyDataAllowed: ["last_audit_summary", "risk_flags"],
-    }),
-    makePeerNode("agent_customs", orientation, getNodePositionForIndex(2, orientation), {
-      role: "Peer",
-      removable: true,
-      slyDataAllowed: ["manifest_verdict", "risk_flags"],
-    }),
+    makeOrchestratorNode(
+      orientation,
+      isVertical ? { x: 0, y: 0 } : { x: 0, y: 98 },
+    ),
+    makePeerNode(
+      "policy_sentinel",
+      orientation,
+      isVertical ? { x: 0, y: 196 } : { x: 388, y: 0 },
+      {
+        role: "Auditor",
+        removable: false,
+        slyDataAllowed: ["last_audit_summary", "risk_flags"],
+      },
+    ),
+    makePeerNode(
+      "agent_customs",
+      orientation,
+      isVertical ? { x: 0, y: 392 } : { x: 388, y: 196 },
+      {
+        role: "Peer",
+        removable: true,
+        slyDataAllowed: ["manifest_verdict", "risk_flags"],
+      },
+    ),
   ];
   return { nodes, edges: createInitialEdges() };
 }
@@ -311,20 +354,20 @@ export function createInitialEdges(): MeshFlowEdge[] {
       source: "mesh_orchestrator",
       target: "policy_sentinel",
       type: "labeledMesh",
-      label: "summary",
+      label: "audit summary",
       data: {
-        fullFields: "sly_data allowlist: last_audit_summary, selected_peer_id",
+        fullFields: "POST · scrubbed_summary (last_audit_summary, selected_peer_id)",
       },
       style: { stroke: "#64748B", strokeWidth: 1.5 },
     },
     {
-      id: "e-sentinel-customs",
-      source: "policy_sentinel",
+      id: "e-orch-customs",
+      source: "mesh_orchestrator",
       target: "agent_customs",
       type: "labeledMesh",
-      label: "check",
+      label: "manifest check",
       data: {
-        fullFields: "sly_data allowlist: risk_flags, manifest_verdict",
+        fullFields: "GET · manifest_check (risk_flags, manifest_verdict)",
       },
       style: { stroke: "#64748B", strokeWidth: 1.5 },
     },

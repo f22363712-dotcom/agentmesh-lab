@@ -121,7 +121,7 @@ export function ExportBundleModal({ open, bundle, onClose }: ExportBundleModalPr
                 className="inline-flex items-center gap-1.5 font-medium text-emerald-400 hover:text-emerald-300"
               >
                 <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={1.5} />
-                Verified 27/27 on live CI
+                Verified 27/27 · 27 Official CI
                 <ExternalLink className="h-3 w-3 text-[#8B95A5]" strokeWidth={1.5} />
               </a>
               <span className="font-mono text-[10.5px] text-slate-300">
@@ -131,8 +131,8 @@ export function ExportBundleModal({ open, bundle, onClose }: ExportBundleModalPr
 
             <p className="text-[11.5px] text-[#8B95A5]">
               {bundle.selfAudit.failCount === 0
-                ? `Self-check passed: ${bundle.selfAudit.passCount}/${bundle.selfAudit.passCount + bundle.selfAudit.warnCount + bundle.selfAudit.failCount} static bundle rules (21 total on live HTTPS).`
-                : `Self-check found ${bundle.selfAudit.failCount} issue(s) across ${bundle.selfAudit.passCount + bundle.selfAudit.warnCount + bundle.selfAudit.failCount} static bundle rules (21 total on live HTTPS).`}
+                ? `Self-check passed: ${bundle.selfAudit.passCount}/${bundle.selfAudit.passCount + bundle.selfAudit.warnCount + bundle.selfAudit.failCount} (19 Static Bundle · 21 Browser Live · 27 Official CI).`
+                : `Self-check found ${bundle.selfAudit.failCount} issue(s) across ${bundle.selfAudit.passCount + bundle.selfAudit.warnCount + bundle.selfAudit.failCount} (19 Static Bundle · 21 Browser Live · 27 Official CI).`}
             </p>
           </div>
 

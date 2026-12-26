@@ -1,9 +1,12 @@
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 import {
+  ArrowRight,
   Cpu,
+  Globe,
+  Lock,
+  Pause,
   ScanSearch,
   ShieldCheck,
-  Globe,
   Trash2,
 } from "lucide-react";
 import { formatMs, type MeshFlowNode } from "../types/workbench";
@@ -20,29 +23,30 @@ const ROLE_TEXT_COLORS: Record<string, string> = {
   Peer: "text-[#8B95A5]",
 };
 
+function formatWaitDuration(ms: number): string {
+  if (ms >= 1000) return `${(ms / 1000).toFixed(1)}s wait`;
+  return `${Math.round(ms)} ms wait`;
+}
+
 export function AgentNodeCard({ id, data, selected }: NodeProps<MeshFlowNode>) {
   const status = data.status ?? "idle";
   const isRunning = status === "running";
   const isConsent = status === "awaiting_consent";
+  const isSkipped = status === "skipped";
   const hasAuditFail = typeof data.failCount === "number" && data.failCount > 0;
   const isVertical = data.orientation === "vertical";
 
-  const hasRunLatency = typeof data.latencyMs === "number";
-  const hasAuditLatency = typeof data.auditLatencyMs === "number";
-  const displayLatencyMs = hasRunLatency
-    ? data.latencyMs
-    : hasAuditLatency
-      ? data.auditLatencyMs
-      : null;
+  // Machine probe duration matches Audit tab exactly; human wait is displayed separately.
+  const displayMachineMs =
+    typeof data.probeMs === "number" && data.probeMs > 0
+      ? data.probeMs
+      : typeof data.auditLatencyMs === "number" && data.auditLatencyMs > 0
+        ? data.auditLatencyMs
+        : typeof data.latencyMs === "number" && data.latencyMs > 0
+          ? data.latencyMs
+          : null;
 
-  const latencyTooltip =
-    hasRunLatency && hasAuditLatency
-      ? `Run: ${formatMs(data.latencyMs!)} · Audit: ${formatMs(data.auditLatencyMs!)}`
-      : hasRunLatency
-        ? `Run: ${formatMs(data.latencyMs!)}`
-        : hasAuditLatency
-          ? `Audit: ${formatMs(data.auditLatencyMs!)}`
-          : undefined;
+  const humanWaitMs = typeof data.humanWaitMs === "number" && data.humanWaitMs >= 50 ? data.humanWaitMs : null;
 
   const statusMeta = (() => {
     switch (status) {
@@ -59,6 +63,13 @@ export function AgentNodeCard({ id, data, selected }: NodeProps<MeshFlowNode>) {
           dot: "bg-amber-400 animate-pulse shadow-[0_0_8px_rgba(245,158,11,0.9)]",
           text: "text-amber-300",
           bar: "bg-amber-400 shadow-[0_0_12px_rgba(245,158,11,0.75)]",
+        };
+      case "skipped":
+        return {
+          label: "Skipped",
+          dot: "bg-slate-500",
+          text: "text-slate-400",
+          bar: "bg-slate-600/70",
         };
       case "done":
         return hasAuditFail
@@ -101,11 +112,16 @@ export function AgentNodeCard({ id, data, selected }: NodeProps<MeshFlowNode>) {
   const RoleIcon =
     data.role === "Orchestrator" ? Cpu : data.role === "Auditor" ? ShieldCheck : Globe;
 
+  const hasMeta =
+    typeof data.agents === "number" || typeof data.agentTools === "number" || Boolean(data.cors);
+
   return (
     <div
-      className={`obsidian-surface group relative w-[272px] rounded-xl transition-all duration-200 ${
+      className={`obsidian-surface group relative w-[256px] rounded-xl transition-all duration-200 ${
         selected ? "ring-1 ring-emerald-400/45" : ""
-      } ${isRunning ? "agentmesh-node-running" : isConsent ? "agentmesh-node-consent" : ""}`}
+      } ${isSkipped ? "opacity-70 border-dashed border-white/15" : ""} ${
+        isRunning ? "agentmesh-node-running" : isConsent ? "agentmesh-node-consent" : ""
+      }`}
     >
       {/* Left 2.5px vertical semantic glow bar */}
       <div
@@ -117,7 +133,7 @@ export function AgentNodeCard({ id, data, selected }: NodeProps<MeshFlowNode>) {
         type="target"
         position={isVertical ? Position.Top : Position.Left}
         className={`${
-          isVertical ? "!-top-[5px]" : "!-left-[5px]"
+          isVertical ? "!-top-[6px]" : "!-left-[6px]"
         } ${
           data.hasIncoming === false
             ? "!opacity-0 group-hover:!opacity-100 !transition-opacity"
@@ -125,7 +141,7 @@ export function AgentNodeCard({ id, data, selected }: NodeProps<MeshFlowNode>) {
         }`}
       />
 
-      <div className="px-4 py-3.5 pl-[18px]">
+      <div className="px-3.5 py-3 pl-[16px]">
         {/* Header row: icon + 100% uncut node title */}
         <div className="flex items-center gap-2">
           <RoleIcon
@@ -136,11 +152,11 @@ export function AgentNodeCard({ id, data, selected }: NodeProps<MeshFlowNode>) {
                   ? "text-amber-400"
                   : "text-slate-400"
             }`}
-            strokeWidth={1.5}
+            strokeWidth={1.6}
           />
           <span
             title={data.label}
-            className="min-w-0 flex-1 truncate text-[13.5px] font-semibold leading-snug tracking-tight text-slate-100"
+            className="min-w-0 flex-1 text-[13px] font-semibold leading-snug tracking-tight text-slate-100"
           >
             {data.label}
           </span>
@@ -150,7 +166,7 @@ export function AgentNodeCard({ id, data, selected }: NodeProps<MeshFlowNode>) {
         <div className="mt-1 flex items-center justify-between gap-2 pl-[22px]">
           <span
             title={data.manifestUrl}
-            className="min-w-0 truncate font-mono text-[11px] text-[#8B95A5]"
+            className="min-w-0 truncate font-mono text-[10.5px] text-[#8B95A5]"
           >
             {data.origin}
           </span>
@@ -163,25 +179,37 @@ export function AgentNodeCard({ id, data, selected }: NodeProps<MeshFlowNode>) {
           </span>
         </div>
 
-        {/* Bottom telemetry row separated purely by whitespace (zero inner borders!) */}
-        <div className="mt-4 flex items-center justify-between gap-2">
-          <span className={`inline-flex items-center gap-1.5 text-[11.5px] font-medium ${statusMeta.text}`}>
+        {/* Compact protocol metadata slot */}
+        {hasMeta && (
+          <div className="mt-2.5 flex flex-wrap items-center gap-1.5 pl-[22px] font-mono text-[9.5px] text-slate-400">
+            <span className="rounded bg-white/[0.045] px-1.5 py-0.5 text-slate-300">
+              {data.agents ?? 1} {data.agents === 1 ? "agent" : "agents"} · {data.agentTools ?? 0}{" "}
+              {data.agentTools === 1 ? "tool" : "tools"}
+              {data.cors ? ` · CORS ${data.cors}` : ""}
+            </span>
+          </div>
+        )}
+
+        {/* Status + separated machine probe ms vs human wait pill */}
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-1.5">
+          <span className={`inline-flex items-center gap-1.5 text-[11px] font-medium ${statusMeta.text}`}>
             <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${statusMeta.dot}`} />
             {statusMeta.label}
           </span>
 
-          <div className="flex items-center gap-1.5 font-mono text-[10.5px] tabular-nums">
-            {displayLatencyMs != null && (
-              <span title={latencyTooltip} className="text-slate-200">
-                {formatMs(displayLatencyMs)}
+          <div className="flex items-center gap-1.5 font-mono text-[10px] tabular-nums">
+            {displayMachineMs != null && !isSkipped && (
+              <span title="Machine probe duration" className="text-slate-200">
+                {formatMs(displayMachineMs)}
               </span>
             )}
-            {displayLatencyMs != null && (hasAuditFail || typeof data.passCount === "number") && (
+            {displayMachineMs != null && !isSkipped && (hasAuditFail || typeof data.passCount === "number") && (
               <span className="text-[#8B95A5]">·</span>
             )}
-            {hasAuditFail ? (
+            {!isSkipped && hasAuditFail ? (
               <span className="font-medium text-rose-400">{data.failCount} fail</span>
             ) : (
+              !isSkipped &&
               typeof data.passCount === "number" && (
                 <span className="font-medium text-emerald-400">{data.passCount} pass</span>
               )
@@ -189,8 +217,40 @@ export function AgentNodeCard({ id, data, selected }: NodeProps<MeshFlowNode>) {
           </div>
         </div>
 
-        {/* Featherlight action strip (no border line!) */}
-        <div className="mt-2.5 flex items-center justify-between">
+        {/* Distinct muted human wait badge or skipped reason */}
+        {(humanWaitMs !== null || isSkipped) && (
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 font-mono text-[9.5px]">
+            {humanWaitMs !== null && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 text-slate-400 tabular-nums">
+                <Pause className="h-2.5 w-2.5" strokeWidth={1.8} />
+                {formatWaitDuration(humanWaitMs)}
+              </span>
+            )}
+            {isSkipped && data.statusNote && (
+              <span className="truncate text-slate-400" title={data.statusNote}>
+                {data.statusNote}
+              </span>
+            )}
+          </div>
+        )}
+
+        {/* Review Gate CTA when paused on ConsentGate */}
+        {isConsent && data.onReviewGate && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              data.onReviewGate?.(id);
+            }}
+            className="mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-lg border border-amber-400/35 bg-amber-500/12 px-2.5 py-1.5 text-[11px] font-semibold text-amber-200 transition-colors hover:bg-amber-500/20"
+          >
+            Review Gate
+            <ArrowRight className="h-3 w-3" strokeWidth={2} />
+          </button>
+        )}
+
+        {/* Featherlight action strip */}
+        <div className="mt-2 flex items-center justify-between">
           <button
             type="button"
             onClick={(e) => {
@@ -203,7 +263,7 @@ export function AgentNodeCard({ id, data, selected }: NodeProps<MeshFlowNode>) {
             Audit
           </button>
 
-          {data.removable && (
+          {data.removable ? (
             <button
               type="button"
               title="Remove node"
@@ -215,6 +275,14 @@ export function AgentNodeCard({ id, data, selected }: NodeProps<MeshFlowNode>) {
             >
               <Trash2 className="h-3 w-3" strokeWidth={1.5} />
             </button>
+          ) : (
+            <span
+              title="Core node locked to this preset"
+              aria-label="Locked core node"
+              className="rounded p-1 text-slate-600"
+            >
+              <Lock className="h-3 w-3" strokeWidth={1.5} />
+            </span>
           )}
         </div>
       </div>
@@ -223,7 +291,7 @@ export function AgentNodeCard({ id, data, selected }: NodeProps<MeshFlowNode>) {
         type="source"
         position={isVertical ? Position.Bottom : Position.Right}
         className={`${
-          isVertical ? "!-bottom-[5px]" : "!-right-[5px]"
+          isVertical ? "!-bottom-[6px]" : "!-right-[6px]"
         } ${
           data.hasOutgoing === false
             ? "!opacity-0 group-hover:!opacity-100 !transition-opacity"

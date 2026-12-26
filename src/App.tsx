@@ -125,6 +125,7 @@ export function App() {
   const [nodes, setNodes, onNodesChange] = useNodesState<MeshFlowNode>(initialGraph.nodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState<MeshFlowEdge>(initialGraph.edges);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [highlightedNodeId, setHighlightedNodeId] = useState<string | null>(null);
 
   const [peers, setPeers] = useState<VerifiedPeerEntry[]>([...VERIFIED_PEERS]);
   const [probedStats, setProbedStats] = useState<Record<string, ProbedPeerStats>>({});
@@ -170,6 +171,7 @@ export function App() {
     consentGateRef.current = new ConsentGate();
   }
   const [pendingConsent, setPendingConsent] = useState<ConsentRequest | null>(null);
+  const [consentMinimized, setConsentMinimized] = useState(false);
 
   const [isRunning, setIsRunning] = useState(false);
   const [elapsedMs, setElapsedMs] = useState(0);
@@ -188,7 +190,16 @@ export function App() {
   useEffect(() => {
     const gate = consentGateRef.current!;
     return gate.subscribe((pending) => {
-      setPendingConsent(pending[0] ?? null);
+      const next = pending[0] ?? null;
+      setPendingConsent((prev) => {
+        if (next && next.id !== prev?.id) {
+          setConsentMinimized(false);
+        }
+        if (!next) {
+          setConsentMinimized(false);
+        }
+        return next;
+      });
     });
   }, []);
 
@@ -503,6 +514,10 @@ export function App() {
   );
 
   // Hydrate node action callbacks & active handle visibility without mutating topology
+  const handleReviewGate = useCallback(() => {
+    setConsentMinimized(false);
+  }, []);
+
   const hydratedNodes = useMemo(() => {
     const incomingIds = new Set(edges.map((e) => e.target));
     const outgoingIds = new Set(edges.map((e) => e.source));
@@ -514,9 +529,10 @@ export function App() {
         hasOutgoing: outgoingIds.has(node.id),
         onAuditNode: handleAuditNode,
         onRemoveNode: handleRemoveNode,
+        onReviewGate: handleReviewGate,
       },
     }));
-  }, [edges, handleAuditNode, handleRemoveNode, nodes]);
+  }, [edges, handleAuditNode, handleRemoveNode, handleReviewGate, nodes]);
 
   // Probe custom URL handler
   const handleProbeCustomUrl = useCallback(
@@ -622,7 +638,7 @@ export function App() {
       }
       return prevA || snapshot.id;
     });
-    setLastRunDurationMs(snapshot.totalDurationMs);
+    setLastRunDurationMs(snapshot.machineDurationMs ?? snapshot.totalDurationMs);
     setLastRunPresetId(canvasPreset);
   }, [canvasPreset]);
 
@@ -952,7 +968,15 @@ export function App() {
 
   // Execute Showcase pipeline (zero-key deterministic + live probe + real HITL consent gate)
   const executeShowcaseRun = useCallback(
-    async (promptText: string) => {
+    async (
+      promptText: string,
+      runOptions?: {
+        isCanary?: boolean;
+        candidatePayload?: Record<string, unknown>;
+        allowedFields?: readonly string[];
+        label?: string;
+      },
+    ) => {
       if (isRunning) return;
       const controller = new AbortController();
       runAbortRef.current = controller;
@@ -966,11 +990,17 @@ export function App() {
       setNodes((prev) =>
         prev.map((n) => ({
           ...n,
-          data: { ...n.data, status: "idle", latencyMs: null },
+          data: {
+            ...n.data,
+            status: "idle",
+            latencyMs: null,
+            probeMs: null,
+            humanWaitMs: null,
+            statusNote: undefined,
+          },
         })),
       );
 
-      const tStart = performance.now();
       const canvasNodeInputs = nodes.map((n) => ({
         id: n.id,
         label: n.data.label,
@@ -995,17 +1025,20 @@ export function App() {
           allowLoopback: isCurrentOriginLoopback(),
           canvasNodes: canvasNodeInputs,
           canvasEdges: canvasEdgeInputs,
-          candidatePayload: {
+          isCanary: runOptions?.isCanary,
+          label: runOptions?.label,
+          candidatePayload: runOptions?.candidatePayload ?? {
             selected_peer_id: targetPeerId,
             last_audit_summary: `Canvas audit (${nodes.length} sites / ${edges.length} links)`,
             active_node_count: nodes.length,
             internal_draft_note: "Private workbench draft note (stripped)",
-            operator_email: "ops@example.com",
+            operator_email: "ops-demo@example.invalid",
           },
-          allowedFields: [
+          allowedFields: runOptions?.allowedFields ?? [
             "selected_peer_id",
             "last_audit_summary",
             "active_node_count",
+            "operator_email",
           ],
           onAuditReport: (peerUrl, report, totalMs, peerId) => {
             const matchedPeer =
@@ -1037,33 +1070,20 @@ export function App() {
             );
           },
           onNodeStatus: (nodeId, status, note) => {
-            const elapsed = Math.max(1, Math.round(performance.now() - tStart));
             if (peerNodeIds.has(nodeId)) {
-              updateNodeStatus(
-                nodeId,
-                status,
-                note,
-                status === "done" || status === "cancelled" || status === "error"
-                  ? elapsed
-                  : undefined,
-              );
+              updateNodeStatus(nodeId, status, note);
             } else if (
               nodeId === "mesh_orchestrator" ||
               nodeId === "composer_planner" ||
               nodeId === "regression_analyst" ||
               nodeId === "spec_auditor"
             ) {
-              updateNodeStatus(
-                "mesh_orchestrator",
-                status,
-                note,
-                status === "done" ? elapsed : undefined,
-              );
+              updateNodeStatus("mesh_orchestrator", status, note);
             }
           },
         });
 
-        // Update exact node latencies & statuses from trace (keeping auditLatencyMs distinct)
+        // Update exact machine probeMs vs humanWaitMs & terminal statuses from trace
         const traceByNode = new Map(snapshot.nodeTraces.map((t) => [t.nodeId, t]));
         const audTrace = traceByNode.get("spec_auditor");
         const auditFailByPeer = new Map<string, number>();
@@ -1075,35 +1095,25 @@ export function App() {
             }
           }
         }
-        const auditLatencyByPeer = new Map<string, number>();
-        if (audTrace) {
-          for (const tc of audTrace.toolCalls) {
-            const pid = typeof tc.args.peerId === "string" ? tc.args.peerId : undefined;
-            if (pid) auditLatencyByPeer.set(pid, tc.latencyMs);
-          }
-        }
 
         setNodes((prev) =>
           prev.map((n) => {
             const nodeTrace = traceByNode.get(n.id);
             if (nodeTrace) {
               const failCount = auditFailByPeer.get(n.id);
+              const machineMs = nodeTrace.probeMs ?? nodeTrace.latencyMs;
               return {
                 ...n,
                 data: {
                   ...n.data,
                   status: nodeTrace.status,
-                  latencyMs: nodeTrace.latencyMs,
-                  ...(failCount !== undefined ? { failCount } : {}),
-                },
-              };
-            }
-            if (auditLatencyByPeer.has(n.id)) {
-              const failCount = auditFailByPeer.get(n.id);
-              return {
-                ...n,
-                data: {
-                  ...n.data,
+                  statusNote:
+                    nodeTrace.status === "skipped"
+                      ? nodeTrace.outputText.replace(/^Skipped:\s*/i, "")
+                      : n.data.statusNote,
+                  latencyMs: machineMs,
+                  probeMs: machineMs,
+                  humanWaitMs: nodeTrace.humanWaitMs ?? 0,
                   ...(failCount !== undefined ? { failCount } : {}),
                 },
               };
@@ -1308,6 +1318,37 @@ export function App() {
     );
   }, [executeShowcaseRun, nodes]);
 
+  const handleRunCanaryTest = useCallback(() => {
+    const firstPeer = nodes.find((n) => n.id !== "mesh_orchestrator" && n.data.kind === "peer");
+    const targetPeerId = firstPeer?.id ?? "policy_sentinel";
+    void executeShowcaseRun(
+      "Canary red-team test: inject synthetic token, PII email, unseparated phone, numeric card, and unlisted note.",
+      {
+        isCanary: true,
+        label: `Canary (${new Date().toLocaleTimeString()})`,
+        candidatePayload: {
+          selected_peer_id: targetPeerId,
+          last_audit_summary: `Canary check (${nodes.length} sites / ${edges.length} links)`,
+          active_node_count: nodes.length,
+          canary_token: "canary_demo_token_9x72",
+          operator_email: "ops-demo@example.invalid",
+          operator_phone: "+8613800138000",
+          card_number: 4111222233334444,
+          internal_draft_note: "Confidential draft memo (unlisted)",
+        },
+        allowedFields: [
+          "selected_peer_id",
+          "last_audit_summary",
+          "active_node_count",
+          "canary_token",
+          "operator_email",
+          "operator_phone",
+          "card_number",
+        ],
+      },
+    );
+  }, [edges.length, executeShowcaseRun, nodes]);
+
   const handleStopPipeline = useCallback(() => {
     runAbortRef.current?.abort();
     auditAbortRef.current?.abort();
@@ -1377,6 +1418,7 @@ export function App() {
             probingId={probingId}
             probeError={probeError}
             isProbingUrl={isProbingUrl}
+            presetKey={canvasPreset}
             onProbeCustomUrl={(url) => void handleProbeCustomUrl(url)}
             onUsePolicySentinel={handleUsePolicySentinel}
             onAddPeerToCanvas={handleAddPeerToCanvas}
@@ -1403,7 +1445,9 @@ export function App() {
             onEdgesChange={onEdgesChange}
             onConnect={handleConnect}
             onSelectNode={setSelectedNodeId}
+            highlightedNodeId={highlightedNodeId}
             onResetLayout={handleResetLayout}
+            onRunCanaryTest={handleRunCanaryTest}
             isRunning={isRunning}
             lastRunDurationMs={lastRunPresetId === canvasPreset ? lastRunDurationMs : null}
             latestRunConsentCount={
@@ -1465,6 +1509,8 @@ export function App() {
                 isRunning={isRunning}
                 hasApiKey={Boolean(savedApiKey)}
                 providerLabel={activePreset.label}
+                hasPendingConsent={Boolean(pendingConsent)}
+                onReviewGate={handleReviewGate}
                 onSendPrompt={handleSendPrompt}
               />
             )}
@@ -1493,6 +1539,8 @@ export function App() {
                 onSelectRunA={setRunAId}
                 onSelectRunB={setRunBId}
                 onRunBaseline={handleRunPipeline}
+                onHighlightNode={setHighlightedNodeId}
+                canvasNodeIds={canvasNodeIds}
                 siteCount={nodes.length}
               />
             )}
@@ -1545,6 +1593,8 @@ export function App() {
       {/* Semantic HITL Cross-Site Consent Modal */}
       <ConsentModal
         request={pendingConsent}
+        minimized={consentMinimized}
+        onMinimize={() => setConsentMinimized(true)}
         onApprove={(id) => consentGateRef.current?.decide(id, "approved")}
         onDeny={(id) => consentGateRef.current?.decide(id, "denied")}
       />

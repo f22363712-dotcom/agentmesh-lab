@@ -132,6 +132,7 @@ export interface ShowcasePipelineOptions {
   }) => Promise<PolicySentinelInvocationResult>;
   readonly candidatePayload?: Record<string, unknown>;
   readonly allowedFields?: readonly string[];
+  readonly isCanary?: boolean;
   readonly label?: string;
 }
 
@@ -250,6 +251,10 @@ function callBridgeAction(
   signal?: AbortSignal,
 ): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
+    if (!targetOrigin || targetOrigin === "*" || targetOrigin === "null") {
+      reject(new Error("Bridge targetOrigin must be a concrete origin"));
+      return;
+    }
     if (signal?.aborted) {
       reject(new DOMException("Aborted", "AbortError"));
       return;
@@ -312,6 +317,9 @@ async function invokePolicySentinelViaBridge(
   }
   const start = nowMs();
   const bridgeOrigin = resolveOriginSafe(bridgeUrl) ?? window.location.origin;
+  if (!bridgeOrigin || bridgeOrigin === "*" || bridgeOrigin === "null") {
+    throw new Error("Policy Sentinel bridge requires a concrete origin");
+  }
   const isSameOrigin = bridgeOrigin === window.location.origin;
 
   const iframe = document.createElement("iframe");
@@ -524,13 +532,102 @@ export async function invokePolicySentinelPeer(
 }
 
 /**
- * Dynamic canvas-driven showcase pipeline:
- * 1. mesh_orchestrator plans the run
- * 2. spec_auditor actually fetches every peer manifest currently on the canvas
- * 3. composer_planner prepares a scrubbed payload & records exact site/link counts
- * 4. dispatch target pauses at ConsentGate; when approved, invokes Policy Sentinel
- *    over its real static bridge/module (or dispatches scrubbed allowlist to the first peer)
- * 5. regression_analyst summarizes latency and verdict
+ * Topological BFS ordering from root orchestrator across canvas edges.
+ * Returns reachable peers in topological order, unreachable peers, and
+ * upstream parent map for honest failure/denial propagation.
+ */
+function computeDagPlan(
+  nodes: readonly CanvasNodeInput[],
+  edges: readonly CanvasEdgeInput[],
+): {
+  rootId: string;
+  reachablePeers: CanvasNodeInput[];
+  unreachablePeers: CanvasNodeInput[];
+  upstreamByNode: Map<string, string[]>;
+} {
+  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+  const rootId = nodeMap.has("mesh_orchestrator") ? "mesh_orchestrator" : nodes[0]?.id ?? "mesh_orchestrator";
+  const outgoing = new Map<string, string[]>();
+  const upstreamByNode = new Map<string, string[]>();
+
+  for (const edge of edges) {
+    if (!nodeMap.has(edge.source) || !nodeMap.has(edge.target)) continue;
+    if (edge.source === edge.target) continue;
+    const out = outgoing.get(edge.source) ?? [];
+    if (!out.includes(edge.target)) out.push(edge.target);
+    outgoing.set(edge.source, out);
+
+    const up = upstreamByNode.get(edge.target) ?? [];
+    if (!up.includes(edge.source)) up.push(edge.source);
+    upstreamByNode.set(edge.target, up);
+  }
+
+  // BFS reachability from rootId
+  const reachable = new Set<string>([rootId]);
+  const bfsQueue: string[] = [rootId];
+  while (bfsQueue.length > 0) {
+    const curr = bfsQueue.shift()!;
+    for (const next of outgoing.get(curr) ?? []) {
+      if (!reachable.has(next)) {
+        reachable.add(next);
+        bfsQueue.push(next);
+      }
+    }
+  }
+
+  // Kahn's topological sort over reachable subgraph (preserves edge insertion order, safe on cycles)
+  const inDegree = new Map<string, number>();
+  for (const id of reachable) {
+    const parents = (upstreamByNode.get(id) ?? []).filter((p) => reachable.has(p));
+    inDegree.set(id, parents.length);
+  }
+
+  const ready: string[] = [];
+  if ((inDegree.get(rootId) ?? 0) === 0) ready.push(rootId);
+  for (const id of reachable) {
+    if (id !== rootId && (inDegree.get(id) ?? 0) === 0) ready.push(id);
+  }
+
+  const ordered: string[] = [];
+  const emitted = new Set<string>();
+  while (ready.length > 0) {
+    const curr = ready.shift()!;
+    if (emitted.has(curr)) continue;
+    emitted.add(curr);
+    ordered.push(curr);
+    for (const next of outgoing.get(curr) ?? []) {
+      if (!reachable.has(next) || emitted.has(next)) continue;
+      const deg = (inDegree.get(next) ?? 1) - 1;
+      inDegree.set(next, deg);
+      if (deg <= 0) ready.push(next);
+    }
+  }
+  // Cycle fallback: append any remaining reachable node deterministically
+  for (const id of reachable) {
+    if (!emitted.has(id)) ordered.push(id);
+  }
+
+  const reachablePeers: CanvasNodeInput[] = [];
+  for (const id of ordered) {
+    if (id === rootId) continue;
+    const node = nodeMap.get(id);
+    if (node && node.kind === "peer") reachablePeers.push(node);
+  }
+  const unreachablePeers = nodes.filter(
+    (n) => n.id !== rootId && n.kind === "peer" && !reachable.has(n.id),
+  );
+
+  return { rootId, reachablePeers, unreachablePeers, upstreamByNode };
+}
+
+/**
+ * Dynamic topology-driven showcase pipeline:
+ * 1. Follows actual React Flow edges in topological BFS order from mesh_orchestrator.
+ * 2. Marks any disconnected peer as `skipped` (Unreachable from orchestrator).
+ * 3. Runs each reachable peer's live audit AND gates the dispatch target behind ConsentGate.
+ * 4. If any upstream dependency is denied/cancelled/error/skipped, marks all downstream
+ *    dependents as `skipped` (Blocked by upstream) without executing them!
+ * 5. Strictly separates machine `probeMs` from human `humanWaitMs`.
  */
 export async function runShowcasePipeline(options: ShowcasePipelineOptions): Promise<RunSnapshot> {
   const runId = makeRunId("showcase");
@@ -549,53 +646,278 @@ export async function runShowcasePipeline(options: ShowcasePipelineOptions): Pro
   const canvasNodes: readonly CanvasNodeInput[] = hasCanvas ? options.canvasNodes! : [];
   const canvasEdges: readonly CanvasEdgeInput[] = options.canvasEdges ?? [];
 
-  const peerNodes: CanvasNodeInput[] = hasCanvas
-    ? canvasNodes.filter((n) => n.id !== "mesh_orchestrator" && n.kind === "peer")
-    : [
-        {
-          id:
-            VERIFIED_PEERS.find((p) => p.manifestUrl === fallbackTargetUrl)?.id ??
-            "agent_customs",
-          label:
-            VERIFIED_PEERS.find((p) => p.manifestUrl === fallbackTargetUrl)?.name ??
-            "Agent Customs",
-          kind: "peer",
-          manifestUrl: fallbackTargetUrl,
-        },
-      ];
+  const dagPlan = hasCanvas
+    ? computeDagPlan(canvasNodes, canvasEdges)
+    : {
+        rootId: "mesh_orchestrator",
+        reachablePeers: [
+          {
+            id:
+              VERIFIED_PEERS.find((p) => p.manifestUrl === fallbackTargetUrl)?.id ??
+              "agent_customs",
+            label:
+              VERIFIED_PEERS.find((p) => p.manifestUrl === fallbackTargetUrl)?.name ??
+              "Agent Customs",
+            kind: "peer" as const,
+            manifestUrl: fallbackTargetUrl,
+          },
+        ],
+        unreachablePeers: [] as CanvasNodeInput[],
+        upstreamByNode: new Map<string, string[]>(),
+      };
 
-  const effectiveSiteCount = hasCanvas ? canvasNodes.length : peerNodes.length + 1;
-  const effectiveEdgeCount = hasCanvas ? canvasEdges.length : peerNodes.length;
+  const effectiveSiteCount = hasCanvas ? canvasNodes.length : dagPlan.reachablePeers.length + 1;
+  const effectiveEdgeCount = hasCanvas ? canvasEdges.length : dagPlan.reachablePeers.length;
+
+  // Choose the consent-gated dispatch peer among reachable peers (Policy Sentinel if reachable, else first reachable)
+  const sentinelReachable = hasCanvas
+    ? dagPlan.reachablePeers.find((n) => n.id === COMPANION_POLICY_SENTINEL.id)
+    : undefined;
+  const dispatchTarget: CanvasNodeInput = hasCanvas
+    ? sentinelReachable ??
+      dagPlan.reachablePeers[0] ?? {
+        id: COMPANION_POLICY_SENTINEL.id,
+        label: COMPANION_POLICY_SENTINEL.name,
+        kind: "peer",
+        manifestUrl: COMPANION_POLICY_SENTINEL.manifestUrl,
+      }
+    : {
+        id: COMPANION_POLICY_SENTINEL.id,
+        label: COMPANION_POLICY_SENTINEL.name,
+        kind: "peer",
+        manifestUrl: COMPANION_POLICY_SENTINEL.manifestUrl,
+      };
+  const isSentinelTarget = dispatchTarget.id === COMPANION_POLICY_SENTINEL.id;
 
   // 1. mesh_orchestrator
-  emit("mesh_orchestrator", "running", "Planning multi-agent audit flow");
+  emit("mesh_orchestrator", "running", "Planning DAG execution order");
   const orchStart = nowMs();
-  const orchTrace: NodeTrace = {
+  const orchLatency = Math.max(1, Math.round(nowMs() - orchStart));
+  nodeTraces.push({
     nodeId: "mesh_orchestrator",
     label: "Mesh Orchestrator",
     status: "done",
     startedAt: new Date().toISOString(),
     endedAt: new Date().toISOString(),
-    latencyMs: Math.max(1, Math.round(nowMs() - orchStart)),
-    outputText: `Dispatched audit & compliance workflow for: ${options.prompt}`,
+    latencyMs: orchLatency,
+    probeMs: orchLatency,
+    humanWaitMs: 0,
+    outputText: `Dispatched ${options.isCanary ? "Canary red-team" : "audit & compliance"} DAG workflow for: ${options.prompt}`,
     toolCalls: [],
-  };
-  nodeTraces.push(orchTrace);
-  emit("mesh_orchestrator", "done", "Routed to spec_auditor");
-
-  // 2. spec_auditor — audit every peer currently on the canvas
-  emit("spec_auditor", "running", `Auditing ${peerNodes.length} peer site(s)`);
-  const audStart = nowMs();
-  const auditToolCalls: ToolTrace[] = [];
-  const auditLines: string[] = [];
+  });
+  emit("mesh_orchestrator", "done", "Routed along DAG edges");
 
   const effectiveAllowLoopback = options.allowLoopback ?? isCurrentOriginLoopback();
   let runCancelled = Boolean(options.signal?.aborted);
+  const terminalStatusByNode = new Map<string, NodeRunStatus>([["mesh_orchestrator", "done"]]);
+  const auditToolCalls: ToolTrace[] = [];
+  const auditLines: string[] = [];
+  const peerMachineMs = new Map<string, number>();
+  let totalHumanWaitMs = 0;
+  let totalMachineMs = orchLatency;
+  let peerApproved = true;
+  let peerOutput = "No reachable peer target for dispatch.";
+  let peerWaitMs = 0;
+  let peerInvokeMs = 0;
+  let invokeMeta: Record<string, unknown> = { peerId: dispatchTarget.id, approved: false };
+  let dispatchRan = false;
+  let dispatchTraceRecorded = false;
 
-  for (let i = 0; i < peerNodes.length; i += 1) {
-    const peer = peerNodes[i];
+  const audStart = nowMs();
+
+  // Immediately skip unreachable disconnected peers
+  for (const unreach of dagPlan.unreachablePeers) {
+    terminalStatusByNode.set(unreach.id, "skipped");
+    const reason = "Unreachable from orchestrator";
+    auditLines.push(`${unreach.label}: Skipped (${reason}).`);
+    emit(unreach.id, "skipped", reason);
+    nodeTraces.push({
+      nodeId: unreach.id,
+      label: unreach.label,
+      status: "skipped",
+      startedAt: new Date().toISOString(),
+      endedAt: new Date().toISOString(),
+      latencyMs: 0,
+      probeMs: 0,
+      humanWaitMs: 0,
+      outputText: `Skipped: ${reason}`,
+      toolCalls: [],
+    });
+  }
+
+  // Build candidate payload factory
+  const buildPayload = (summaryText: string): Record<string, unknown> =>
+    options.candidatePayload ?? {
+      selected_peer_id: dagPlan.reachablePeers[0]?.id ?? COMPANION_POLICY_SENTINEL.id,
+      last_audit_summary: summaryText,
+      active_node_count: effectiveSiteCount,
+      note: "Ready for compliance review",
+    };
+  const allowedFields = options.allowedFields ?? [
+    "selected_peer_id",
+    "last_audit_summary",
+    "active_node_count",
+  ];
+
+  // Helper to run consent-gated dispatch for dispatchTarget
+  const runConsentDispatch = async (summaryText: string): Promise<void> => {
+    dispatchRan = true;
+    emit(dispatchTarget.id, "awaiting_consent", "Waiting for visitor approval");
+    const waitStart = nowMs();
+    const consentResult = await options.consentGate.request({
+      actionName: "dispatch_peer_workflow",
+      targetOrigin: dispatchTarget.manifestUrl,
+      effect: "irreversible",
+      args: buildPayload(summaryText),
+      allowedFields,
+      reason: options.isCanary
+        ? "Canary red-team test: verify secret, PII email, phone, card, and allowlist stripping before approving."
+        : isSentinelTarget
+          ? "Forward scrubbed audit summary to Policy Sentinel for compliance screening."
+          : `Forward scrubbed sly_data allowlist payload to ${dispatchTarget.label}.`,
+    });
+    peerWaitMs = Math.max(0, Math.round(nowMs() - waitStart));
+    totalHumanWaitMs += peerWaitMs;
+    peerApproved = consentResult.decision === "approved" && !options.signal?.aborted;
+    const scrubbedPayload = consentResult.sanitizedArgs;
+    invokeMeta = { peerId: dispatchTarget.id, approved: peerApproved };
+
+    const invokeStart = nowMs();
+    if (!peerApproved) {
+      peerOutput = options.signal?.aborted
+        ? `Run cancelled before dispatching to ${dispatchTarget.label}. Nothing was sent.`
+        : `The user denied the cross-site dispatch to ${dispatchTarget.label}. Nothing was sent.`;
+    } else if (isSentinelTarget || options.peerInvoker) {
+      const invoker = options.peerInvoker
+        ? options.peerInvoker({
+            payload: scrubbedPayload,
+            allowedFields,
+            peerId: dispatchTarget.id,
+            peerManifestUrl: dispatchTarget.manifestUrl,
+          })
+        : invokePolicySentinelPeer({
+            payload: scrubbedPayload,
+            allowedFields,
+            signal: options.signal,
+          });
+      let invokeResult: PolicySentinelInvocationResult;
+      try {
+        invokeResult = await invoker;
+      } catch (err) {
+        if (options.signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
+          peerInvokeMs = Math.max(1, Math.round(nowMs() - invokeStart));
+          totalMachineMs += peerInvokeMs;
+          const cancelMsg = `Run cancelled while dispatching to ${dispatchTarget.label}.`;
+          terminalStatusByNode.set(dispatchTarget.id, "cancelled");
+          emit(dispatchTarget.id, "cancelled", cancelMsg);
+          runCancelled = true;
+          peerOutput = cancelMsg;
+          return;
+        }
+        throw err;
+      }
+      peerInvokeMs = Math.max(1, Math.round(invokeResult.latencyMs));
+      totalMachineMs += peerInvokeMs;
+      invokeMeta = {
+        peerId: dispatchTarget.id,
+        mode: invokeResult.mode,
+        riskLevel: invokeResult.riskLevel,
+        findingsCount: invokeResult.findingsCount,
+        safeFields: invokeResult.safeFields,
+        latencyMs: invokeResult.latencyMs,
+      };
+      const modeLabel =
+        invokeResult.mode === "bridge"
+          ? "live bridge"
+          : invokeResult.mode === "module"
+            ? "local module"
+            : "local fallback";
+      const fieldCount = invokeResult.safeFields.length;
+      const fieldWord = fieldCount === 1 ? "field" : "fields";
+      const findingWord = invokeResult.findingsCount === 1 ? "finding" : "findings";
+      const formattedLatency = `${Math.round(invokeResult.latencyMs).toLocaleString("en-US")} ms`;
+      peerOutput = `${dispatchTarget.label} screened ${fieldCount} ${fieldWord} via ${modeLabel} — risk: ${invokeResult.riskLevel} (${invokeResult.findingsCount} ${findingWord}, ${formattedLatency}).`;
+    } else {
+      peerInvokeMs = Math.max(1, Math.round(nowMs() - invokeStart));
+      totalMachineMs += peerInvokeMs;
+      const safeKeys = Object.keys(scrubbedPayload);
+      peerOutput = `Dispatched scrubbed sly_data allowlist (${safeKeys.length} field(s): ${safeKeys.join(", ") || "none"}) to ${dispatchTarget.label}.`;
+      invokeMeta = {
+        peerId: dispatchTarget.id,
+        mode: "allowlist_dispatch",
+        safeFields: safeKeys,
+      };
+    }
+
+    const finalDispatchStatus: NodeRunStatus = peerApproved ? "done" : "cancelled";
+    terminalStatusByNode.set(dispatchTarget.id, finalDispatchStatus);
+    const machineMsForNode = (peerMachineMs.get(dispatchTarget.id) ?? 0) + peerInvokeMs;
+    emit(dispatchTarget.id, finalDispatchStatus, peerOutput);
+    if (hasCanvas) {
+      dispatchTraceRecorded = true;
+      nodeTraces.push({
+        nodeId: dispatchTarget.id,
+        label: dispatchTarget.label,
+        status: finalDispatchStatus,
+        startedAt: new Date().toISOString(),
+        endedAt: new Date().toISOString(),
+        latencyMs: Math.max(1, machineMsForNode),
+        probeMs: Math.max(1, machineMsForNode),
+        humanWaitMs: peerWaitMs,
+        outputText: peerOutput,
+        toolCalls: [
+          {
+            id: `${runId}-tc-dispatch`,
+            toolName: "website_dispatch_peer_workflow",
+            effect: "irreversible",
+            args: scrubObjectSecrets(invokeMeta),
+            status: peerApproved ? "succeeded" : "cancelled",
+            resultSummary: peerOutput,
+            latencyMs: Math.max(1, peerInvokeMs || machineMsForNode),
+            timestamp: new Date().toISOString(),
+          },
+        ],
+      });
+    }
+  };
+
+  // 2. Traverse reachable peers in topological BFS order
+  emit("spec_auditor", "running", `Auditing ${dagPlan.reachablePeers.length} reachable peer(s)`);
+  for (let i = 0; i < dagPlan.reachablePeers.length; i += 1) {
+    const peer = dagPlan.reachablePeers[i];
+    const upstreamIds = dagPlan.upstreamByNode.get(peer.id) ?? [];
+    const blockedParent = upstreamIds.find((uid) => {
+      const st = terminalStatusByNode.get(uid);
+      return st === "cancelled" || st === "error" || st === "skipped";
+    });
+
+    if (blockedParent) {
+      const parentLabel =
+        canvasNodes.find((n) => n.id === blockedParent)?.label ?? blockedParent;
+      const reason = `Blocked by upstream (${parentLabel})`;
+      terminalStatusByNode.set(peer.id, "skipped");
+      auditLines.push(`${peer.label}: Skipped (${reason}).`);
+      emit(peer.id, "skipped", reason);
+      if (hasCanvas) {
+        nodeTraces.push({
+          nodeId: peer.id,
+          label: peer.label,
+          status: "skipped",
+          startedAt: new Date().toISOString(),
+          endedAt: new Date().toISOString(),
+          latencyMs: 0,
+          probeMs: 0,
+          humanWaitMs: 0,
+          outputText: `Skipped: ${reason}`,
+          toolCalls: [],
+        });
+      }
+      continue;
+    }
+
     if (options.signal?.aborted) {
       runCancelled = true;
+      terminalStatusByNode.set(peer.id, "cancelled");
       emit(peer.id, "cancelled", "Run cancelled by visitor");
       auditLines.push(`${peer.label}: Cancelled before audit.`);
       auditToolCalls.push({
@@ -610,12 +932,14 @@ export async function runShowcasePipeline(options: ShowcasePipelineOptions): Pro
       });
       continue;
     }
+
     const resolvedUrl = resolveHttpAssetUrl(peer.manifestUrl) ?? peer.manifestUrl;
     emit(peer.id, "running", `Fetching ${peer.label} manifest`);
     const singleStart = nowMs();
     let singleSummary = "";
     let singleStatus: "succeeded" | "error" | "cancelled" = "succeeded";
     let singleFailCount: number | undefined;
+    let measuredAuditMs: number | null = null;
     try {
       const report = await auditSiteUrl(resolvedUrl, {
         timeoutMs: 6000,
@@ -635,6 +959,7 @@ export async function runShowcasePipeline(options: ShowcasePipelineOptions): Pro
             (report.metrics.linksMs ?? 0) +
             (report.metrics.networkMs ?? 0),
         );
+        measuredAuditMs = totalAuditMs > 0 ? totalAuditMs : null;
         options.onAuditReport?.(peer.manifestUrl, report, totalAuditMs, peer.id);
         singleSummary = `${peer.label}: Verdict ${report.verdict} (${report.passCount} PASS / ${report.warnCount} WARN / ${report.failCount} FAIL, manifest ${manifestMs}ms)`;
       }
@@ -653,7 +978,10 @@ export async function runShowcasePipeline(options: ShowcasePipelineOptions): Pro
           : `${peer.label}: Live fetch unavailable: ${err instanceof Error ? err.message : String(err)}`;
       }
     }
-    const singleLatency = Math.max(1, Math.round(nowMs() - singleStart));
+    const wallAuditMs = Math.max(1, Math.round(nowMs() - singleStart));
+    const singleProbeMs = measuredAuditMs ?? wallAuditMs;
+    peerMachineMs.set(peer.id, singleProbeMs);
+    totalMachineMs += singleProbeMs;
     auditLines.push(singleSummary);
     auditToolCalls.push({
       id: `${runId}-tc-audit-${i + 1}`,
@@ -663,14 +991,33 @@ export async function runShowcasePipeline(options: ShowcasePipelineOptions): Pro
       status: singleStatus,
       ...(singleFailCount !== undefined ? { auditFailCount: singleFailCount } : {}),
       resultSummary: singleSummary,
-      latencyMs: singleLatency,
+      latencyMs: singleProbeMs,
       timestamp: new Date().toISOString(),
     });
-    emit(
-      peer.id,
-      singleStatus === "error" ? "error" : singleStatus === "cancelled" ? "cancelled" : "done",
-      singleSummary,
-    );
+
+    const nodeOutcome: NodeRunStatus =
+      singleStatus === "error" ? "error" : singleStatus === "cancelled" ? "cancelled" : "done";
+    terminalStatusByNode.set(peer.id, nodeOutcome);
+    emit(peer.id, nodeOutcome, singleSummary);
+
+    // When this node IS the dispatch target on the canvas, pause right here in topological order
+    // so downstream dependents genuinely wait for (and obey) the visitor's consent decision!
+    if (hasCanvas && peer.id === dispatchTarget.id && nodeOutcome === "done" && !runCancelled) {
+      await runConsentDispatch(auditLines.join(" | "));
+    } else if (hasCanvas && peer.id !== dispatchTarget.id) {
+      nodeTraces.push({
+        nodeId: peer.id,
+        label: peer.label,
+        status: nodeOutcome,
+        startedAt: new Date().toISOString(),
+        endedAt: new Date().toISOString(),
+        latencyMs: singleProbeMs,
+        probeMs: singleProbeMs,
+        humanWaitMs: 0,
+        outputText: singleSummary,
+        toolCalls: [auditToolCalls[auditToolCalls.length - 1]],
+      });
+    }
   }
 
   const auditSummary =
@@ -682,7 +1029,9 @@ export async function runShowcasePipeline(options: ShowcasePipelineOptions): Pro
     status: runCancelled ? "cancelled" : "done",
     startedAt: new Date().toISOString(),
     endedAt: new Date().toISOString(),
-    latencyMs: audLatency,
+    latencyMs: Math.max(1, audLatency - totalHumanWaitMs),
+    probeMs: Math.max(1, audLatency - totalHumanWaitMs),
+    humanWaitMs: 0,
     outputText: auditSummary,
     toolCalls: auditToolCalls,
   });
@@ -699,6 +1048,9 @@ export async function runShowcasePipeline(options: ShowcasePipelineOptions): Pro
       startedAt,
       endedAt: new Date().toISOString(),
       totalDurationMs,
+      machineDurationMs: Math.max(1, totalMachineMs),
+      humanWaitMs: totalHumanWaitMs,
+      isCanary: options.isCanary,
       finalOutput: `Showcase run cancelled by visitor after ${totalDurationMs.toLocaleString("en-US")} ms.\n- Audit: ${auditSummary}`,
       nodeTraces,
       consentEvents: options.consentGate.getAuditLedger().slice(startLedgerLen),
@@ -708,20 +1060,10 @@ export async function runShowcasePipeline(options: ShowcasePipelineOptions): Pro
   // 3. composer_planner
   emit("composer_planner", "running", "Preparing outbound payload");
   const compStart = nowMs();
-  const primaryPeerId = peerNodes[0]?.id ?? COMPANION_POLICY_SENTINEL.id;
-  const payload = options.candidatePayload ?? {
-    selected_peer_id: primaryPeerId,
-    last_audit_summary: auditSummary,
-    active_node_count: effectiveSiteCount,
-    note: "Ready for compliance review",
-  };
-  const allowedFields = options.allowedFields ?? [
-    "selected_peer_id",
-    "last_audit_summary",
-    "active_node_count",
-  ];
+  const payload = buildPayload(auditSummary);
   const topologySummary = `${effectiveSiteCount} sites / ${effectiveEdgeCount} links loaded`;
   const compLatency = Math.max(1, Math.round(nowMs() - compStart));
+  totalMachineMs += compLatency;
   nodeTraces.push({
     nodeId: "composer_planner",
     label: "Composer Planner",
@@ -729,6 +1071,8 @@ export async function runShowcasePipeline(options: ShowcasePipelineOptions): Pro
     startedAt: new Date().toISOString(),
     endedAt: new Date().toISOString(),
     latencyMs: compLatency,
+    probeMs: compLatency,
+    humanWaitMs: 0,
     outputText: `Prepared workflow payload (${Object.keys(payload).length} candidate field(s)) for consent review (${topologySummary}).`,
     toolCalls: [
       {
@@ -745,159 +1089,49 @@ export async function runShowcasePipeline(options: ShowcasePipelineOptions): Pro
   });
   emit("composer_planner", "done", `Payload scrubbed & queued (${topologySummary})`);
 
-  // 4. Consent-gated cross-site dispatch (Policy Sentinel if on canvas, else first peer)
-  const sentinelOnCanvas = hasCanvas
-    ? peerNodes.find((n) => n.id === COMPANION_POLICY_SENTINEL.id)
-    : undefined;
-  const dispatchTarget: CanvasNodeInput = hasCanvas
-    ? sentinelOnCanvas ??
-      peerNodes[0] ?? {
-        id: COMPANION_POLICY_SENTINEL.id,
-        label: COMPANION_POLICY_SENTINEL.name,
-        kind: "peer",
-        manifestUrl: COMPANION_POLICY_SENTINEL.manifestUrl,
-      }
-    : {
-        id: COMPANION_POLICY_SENTINEL.id,
-        label: COMPANION_POLICY_SENTINEL.name,
-        kind: "peer",
-        manifestUrl: COMPANION_POLICY_SENTINEL.manifestUrl,
-      };
-
-  const isSentinelTarget = dispatchTarget.id === COMPANION_POLICY_SENTINEL.id;
-  emit(dispatchTarget.id, "awaiting_consent", "Waiting for visitor approval");
-  const peerStart = nowMs();
-  const consentResult = await options.consentGate.request({
-    actionName: "dispatch_peer_workflow",
-    targetOrigin: dispatchTarget.manifestUrl,
-    effect: "irreversible",
-    args: payload,
-    allowedFields,
-    reason: isSentinelTarget
-      ? "Forward scrubbed audit summary to Policy Sentinel for compliance screening."
-      : `Forward scrubbed sly_data allowlist payload to ${dispatchTarget.label}.`,
-  });
-  const peerApproved = consentResult.decision === "approved" && !options.signal?.aborted;
-  const scrubbedPayload = consentResult.sanitizedArgs;
-  let peerOutput: string;
-  let invokeMeta: Record<string, unknown> = { peerId: dispatchTarget.id, approved: peerApproved };
-
-  if (!peerApproved) {
-    peerOutput = options.signal?.aborted
-      ? `Run cancelled before dispatching to ${dispatchTarget.label}. Nothing was sent.`
-      : `The user denied the cross-site dispatch to ${dispatchTarget.label}. Nothing was sent.`;
-  } else if (isSentinelTarget || options.peerInvoker) {
-    const invoker = options.peerInvoker
-      ? options.peerInvoker({
-          payload: scrubbedPayload,
-          allowedFields,
-          peerId: dispatchTarget.id,
-          peerManifestUrl: dispatchTarget.manifestUrl,
-        })
-      : invokePolicySentinelPeer({
-          payload: scrubbedPayload,
-          allowedFields,
-          signal: options.signal,
-        });
-    let invokeResult: PolicySentinelInvocationResult;
-    try {
-      invokeResult = await invoker;
-    } catch (err) {
-      if (options.signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
-        const peerLatencyAbort = Math.max(1, Math.round(nowMs() - peerStart));
-        const cancelMsg = `Run cancelled while dispatching to ${dispatchTarget.label}.`;
-        nodeTraces.push({
-          nodeId: dispatchTarget.id,
-          label: dispatchTarget.label,
-          status: "cancelled",
-          startedAt: new Date().toISOString(),
-          endedAt: new Date().toISOString(),
-          latencyMs: peerLatencyAbort,
-          outputText: cancelMsg,
-          toolCalls: [],
-        });
-        emit(dispatchTarget.id, "cancelled", cancelMsg);
-        const totalDurationMs = Math.max(1, Math.round(nowMs() - runStart));
-        return {
-          id: runId,
-          label: options.label ?? `Showcase (${new Date().toLocaleTimeString()})`,
-          mode: "showcase",
-          prompt: maskSecretsInText(options.prompt),
-          status: "cancelled",
-          startedAt,
-          endedAt: new Date().toISOString(),
-          totalDurationMs,
-          finalOutput: cancelMsg,
-          nodeTraces,
-          consentEvents: options.consentGate.getAuditLedger().slice(startLedgerLen),
-        };
-      }
-      throw err;
-    }
-    invokeMeta = {
-      peerId: dispatchTarget.id,
-      mode: invokeResult.mode,
-      riskLevel: invokeResult.riskLevel,
-      findingsCount: invokeResult.findingsCount,
-      safeFields: invokeResult.safeFields,
-      latencyMs: invokeResult.latencyMs,
-    };
-    const modeLabel =
-      invokeResult.mode === "bridge"
-        ? "live bridge"
-        : invokeResult.mode === "module"
-          ? "local module"
-          : "local fallback";
-    const fieldCount = invokeResult.safeFields.length;
-    const fieldWord = fieldCount === 1 ? "field" : "fields";
-    const findingWord = invokeResult.findingsCount === 1 ? "finding" : "findings";
-    const formattedLatency = `${Math.round(invokeResult.latencyMs).toLocaleString("en-US")} ms`;
-    peerOutput = `${dispatchTarget.label} screened ${fieldCount} ${fieldWord} via ${modeLabel} — risk: ${invokeResult.riskLevel} (${invokeResult.findingsCount} ${findingWord}, ${formattedLatency}).`;
-  } else {
-    const safeKeys = Object.keys(scrubbedPayload);
-    peerOutput = `Dispatched scrubbed sly_data allowlist (${safeKeys.length} field(s): ${safeKeys.join(", ") || "none"}) to ${dispatchTarget.label}.`;
-    invokeMeta = {
-      peerId: dispatchTarget.id,
-      mode: "allowlist_dispatch",
-      safeFields: safeKeys,
-    };
+  // 4. Consent-gated cross-site dispatch (if not already executed in-order during DAG walk)
+  if (!dispatchRan) {
+    await runConsentDispatch(auditSummary);
   }
-
-  const peerLatency = Math.max(1, Math.round(nowMs() - peerStart));
-  nodeTraces.push({
-    nodeId: dispatchTarget.id,
-    label: dispatchTarget.label,
-    status: peerApproved ? "done" : "cancelled",
-    startedAt: new Date().toISOString(),
-    endedAt: new Date().toISOString(),
-    latencyMs: peerLatency,
-    outputText: peerOutput,
-    toolCalls: [
-      {
-        id: `${runId}-tc-dispatch`,
-        toolName: "website_dispatch_peer_workflow",
-        effect: "irreversible",
-        args: scrubObjectSecrets(invokeMeta),
-        status: peerApproved ? "succeeded" : "cancelled",
-        resultSummary: peerOutput,
-        latencyMs: peerLatency,
-        timestamp: new Date().toISOString(),
-      },
-    ],
-  });
-  emit(dispatchTarget.id, peerApproved ? "done" : "cancelled", peerOutput);
+  if (!dispatchTraceRecorded) {
+    const peerLatency = Math.max(1, peerInvokeMs || peerWaitMs || 1);
+    nodeTraces.push({
+      nodeId: dispatchTarget.id,
+      label: dispatchTarget.label,
+      status: peerApproved ? "done" : "cancelled",
+      startedAt: new Date().toISOString(),
+      endedAt: new Date().toISOString(),
+      latencyMs: hasCanvas ? Math.max(1, (peerMachineMs.get(dispatchTarget.id) ?? 0) + peerInvokeMs) : peerLatency,
+      probeMs: Math.max(1, (peerMachineMs.get(dispatchTarget.id) ?? 0) + peerInvokeMs),
+      humanWaitMs: peerWaitMs,
+      outputText: peerOutput,
+      toolCalls: [
+        {
+          id: `${runId}-tc-dispatch`,
+          toolName: "website_dispatch_peer_workflow",
+          effect: "irreversible",
+          args: scrubObjectSecrets(invokeMeta),
+          status: peerApproved ? "succeeded" : "cancelled",
+          resultSummary: peerOutput,
+          latencyMs: peerLatency,
+          timestamp: new Date().toISOString(),
+        },
+      ],
+    });
+  }
 
   // 5. regression_analyst
   emit("regression_analyst", "running", "Compiling run summary");
   const regStart = nowMs();
   const regLatency = Math.max(1, Math.round(nowMs() - regStart));
+  totalMachineMs += regLatency;
   const totalDurationMs = Math.max(1, Math.round(nowMs() - runStart));
   const finalOutput = [
-    `Showcase run completed (${peerApproved ? "approved" : "peer dispatch denied"}).`,
+    `${options.isCanary ? "Canary red-team" : "Showcase"} run completed (${peerApproved ? "approved" : "peer dispatch denied"}).`,
     `- Topology: ${topologySummary}`,
     `- Audit: ${auditSummary}`,
     `- Peer: ${peerOutput}`,
-    `- Total runtime: ${totalDurationMs.toLocaleString("en-US")} ms`,
+    `- Machine time: ${totalMachineMs.toLocaleString("en-US")} ms · Human wait: ${totalHumanWaitMs.toLocaleString("en-US")} ms`,
   ].join("\n");
 
   nodeTraces.push({
@@ -907,23 +1141,30 @@ export async function runShowcasePipeline(options: ShowcasePipelineOptions): Pro
     startedAt: new Date().toISOString(),
     endedAt: new Date().toISOString(),
     latencyMs: regLatency,
-    outputText: `Recorded ${nodeTraces.length + 1} node traces (${totalDurationMs}ms total).`,
+    probeMs: regLatency,
+    humanWaitMs: 0,
+    outputText: `Recorded ${nodeTraces.length + 1} node traces (${totalMachineMs}ms machine, ${totalHumanWaitMs}ms wait).`,
     toolCalls: [],
   });
-  emit("regression_analyst", "done", `Done in ${totalDurationMs.toLocaleString("en-US")} ms`);
+  emit("regression_analyst", "done", `Done in ${totalMachineMs.toLocaleString("en-US")} ms`);
 
   const allLedger = options.consentGate.getAuditLedger();
   const consentEvents = allLedger.slice(startLedgerLen);
 
   return {
     id: runId,
-    label: options.label ?? `Showcase (${new Date().toLocaleTimeString()})`,
+    label:
+      options.label ??
+      `${options.isCanary ? "Canary" : "Showcase"} (${new Date().toLocaleTimeString()})`,
     mode: "showcase",
     prompt: maskSecretsInText(options.prompt),
     status: peerApproved ? "completed" : "cancelled",
     startedAt,
     endedAt: new Date().toISOString(),
     totalDurationMs,
+    machineDurationMs: Math.max(1, totalMachineMs),
+    humanWaitMs: totalHumanWaitMs,
+    isCanary: options.isCanary,
     finalOutput,
     nodeTraces,
     consentEvents,

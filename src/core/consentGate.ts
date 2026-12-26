@@ -11,7 +11,13 @@ export type ConsentDecision = "approved" | "denied";
 
 export interface BlockedFieldInfo {
   readonly field: string;
-  readonly reason: "not_in_allowlist" | "secret_detected" | "payment_number_detected" | "email_redacted" | "phone_redacted";
+  readonly reason:
+    | "not_in_allowlist"
+    | "secret_detected"
+    | "canary_detected"
+    | "payment_number_detected"
+    | "email_redacted"
+    | "phone_redacted";
 }
 
 export interface RedactedReason {
@@ -23,6 +29,7 @@ export interface RedactedReason {
 export interface ScrubResult {
   readonly sanitizedPayload: Record<string, unknown>;
   readonly passedFields: string[];
+  readonly partiallyRedactedFields: string[];
   readonly blockedFields: BlockedFieldInfo[];
   readonly redactedReasons: RedactedReason[];
 }
@@ -31,6 +38,7 @@ export interface ConsentDecisionResult {
   readonly decision: ConsentDecision;
   readonly sanitizedArgs: Record<string, unknown>;
   readonly passedFields: string[];
+  readonly partiallyRedactedFields: string[];
   readonly blockedFields: BlockedFieldInfo[];
   readonly redactedReasons: RedactedReason[];
 }
@@ -48,6 +56,7 @@ export interface ConsentRequest {
   readonly targetOrigin: string;
   readonly effect: ActionEffect;
   readonly passedFields: string[];
+  readonly partiallyRedactedFields: string[];
   readonly blockedFields: BlockedFieldInfo[];
   readonly redactedReasons: RedactedReason[];
   readonly argsPreview: Record<string, unknown>;
@@ -62,6 +71,7 @@ export interface ConsentAuditEntry {
   readonly effect: ActionEffect;
   readonly decision: ConsentDecision;
   readonly passedFields: string[];
+  readonly partiallyRedactedFields: string[];
   readonly blockedFields: BlockedFieldInfo[];
   readonly redactedReasons: RedactedReason[];
   readonly decidedAt: string;
@@ -69,8 +79,10 @@ export interface ConsentAuditEntry {
 
 const EMAIL_REGEX = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
 const CARD_LIKE_REGEX = /\b(?:\d[ -]*?){13,19}\b/g;
+const NUMERIC_CARD_REGEX = /^\d{15,16}$/;
 const BEARER_REGEX = /\bBearer\s+[A-Za-z0-9._~+/-]{12,}/gi;
-const PHONE_REGEX = /(?:\+\d{1,3}[\s.-]?)?(?:\(\d{3}\)|\d{3})[\s.-]\d{3}[\s.-]\d{4}\b/g;
+const CANARY_REGEX = /\bcanary_demo_[A-Za-z0-9_-]+/gi;
+const PHONE_REGEX = /(?:\+\d{1,3}[\s.-]?)?(?:\(\d{3}\)|\d{3})[\s.-]\d{3}[\s.-]\d{4}\b|\+\d{10,15}\b/g;
 
 function maskEmailPreview(raw: string): string {
   const [local, domain] = raw.split("@");
@@ -115,25 +127,68 @@ function scrubNestedValue(
   redactedReasons: RedactedReason[],
   depth: number,
 ): unknown {
-  if (depth > 24 || value === null || value === undefined) return value;
+  if (depth > 24) {
+    blockedFields.push({ field: path, reason: "secret_detected" });
+    redactedReasons.push({
+      field: path,
+      rule: "MAX_DEPTH_BLOCKED",
+      preview: "[REDACTED_MAX_DEPTH]",
+    });
+    return "[REDACTED_MAX_DEPTH]";
+  }
+  if (value === null || value === undefined) return value;
+
+  if (typeof value === "number" && Number.isFinite(value)) {
+    const numStr = String(Math.trunc(Math.abs(value)));
+    if (NUMERIC_CARD_REGEX.test(numStr)) {
+      blockedFields.push({ field: path, reason: "payment_number_detected" });
+      redactedReasons.push({
+        field: path,
+        rule: "PII_CARD_BLOCKED",
+        preview: maskGenericPreview(numStr),
+      });
+      return "[REDACTED_CARD]";
+    }
+    return value;
+  }
 
   if (typeof value === "string") {
     let out = value;
+    const canaryMatch = testRegex(CANARY_REGEX, out);
+    if (canaryMatch) {
+      blockedFields.push({ field: path, reason: "canary_detected" });
+      redactedReasons.push({
+        field: path,
+        rule: "CANARY_SECRET_BLOCKED",
+        preview: maskGenericPreview(canaryMatch[0]),
+      });
+      return "[REDACTED_CANARY]";
+    }
     if (containsSecret(out, knownSecrets) || testRegex(BEARER_REGEX, out)) {
       blockedFields.push({ field: path, reason: "secret_detected" });
       redactedReasons.push({
         field: path,
-        rule: "Secret: redacted",
+        rule: "SECRET_BLOCKED",
         preview: maskGenericPreview(maskSecretsInText(out, knownSecrets)),
       });
       return "[REDACTED_SECRET]";
+    }
+    const phoneMatch = testRegex(PHONE_REGEX, out);
+    if (phoneMatch) {
+      blockedFields.push({ field: path, reason: "phone_redacted" });
+      redactedReasons.push({
+        field: path,
+        rule: "PII_PHONE_MASKED",
+        preview: maskGenericPreview(phoneMatch[0]),
+      });
+      out = out.replace(cloneRegex(PHONE_REGEX), "[REDACTED_PHONE]");
     }
     const cardMatch = testRegex(CARD_LIKE_REGEX, out);
     if (cardMatch) {
       blockedFields.push({ field: path, reason: "payment_number_detected" });
       redactedReasons.push({
         field: path,
-        rule: "PII: payment card",
+        rule: "PII_CARD_BLOCKED",
         preview: maskGenericPreview(cardMatch[0]),
       });
       out = out.replace(cloneRegex(CARD_LIKE_REGEX), "[REDACTED_CARD]");
@@ -144,20 +199,10 @@ function scrubNestedValue(
       blockedFields.push({ field: path, reason: "email_redacted" });
       redactedReasons.push({
         field: path,
-        rule: "PII: email",
+        rule: "PII_EMAIL_MASKED",
         preview: maskEmailPreview(emailMatch[0]),
       });
       out = out.replace(cloneRegex(EMAIL_REGEX), (m) => maskEmailPreview(m));
-    }
-    const phoneMatch = testRegex(PHONE_REGEX, out);
-    if (phoneMatch) {
-      blockedFields.push({ field: path, reason: "phone_redacted" });
-      redactedReasons.push({
-        field: path,
-        rule: "PII: phone",
-        preview: maskGenericPreview(phoneMatch[0]),
-      });
-      out = out.replace(cloneRegex(PHONE_REGEX), "[REDACTED_PHONE]");
     }
     return maskSecretsInText(out, knownSecrets);
   }
@@ -215,6 +260,7 @@ export function scrubPayload(
 
   const sanitizedPayload: Record<string, unknown> = {};
   const passedFields: string[] = [];
+  const partiallyRedactedFields: string[] = [];
   const blockedFields: BlockedFieldInfo[] = [];
   const redactedReasons: RedactedReason[] = [];
 
@@ -223,22 +269,62 @@ export function scrubPayload(
       blockedFields.push({ field: key, reason: "not_in_allowlist" });
       redactedReasons.push({
         field: key,
-        rule: "Allowlist: stripped",
+        rule: "STRIPPED_UNLISTED",
         preview:
           typeof value === "string"
             ? maskGenericPreview(maskSecretsInText(value, knownSecrets))
-            : undefined,
+            : typeof value === "number"
+              ? maskGenericPreview(String(value))
+              : undefined,
       });
       continue;
     }
 
+    if (typeof value === "number" && Number.isFinite(value)) {
+      const numStr = String(Math.trunc(Math.abs(value)));
+      if (NUMERIC_CARD_REGEX.test(numStr)) {
+        blockedFields.push({ field: key, reason: "payment_number_detected" });
+        redactedReasons.push({
+          field: key,
+          rule: "PII_CARD_BLOCKED",
+          preview: maskGenericPreview(numStr),
+        });
+        continue;
+      }
+      sanitizedPayload[key] = value;
+      passedFields.push(key);
+      continue;
+    }
+
     if (typeof value === "string") {
+      const canaryMatch = testRegex(CANARY_REGEX, value);
+      if (canaryMatch) {
+        blockedFields.push({ field: key, reason: "canary_detected" });
+        redactedReasons.push({
+          field: key,
+          rule: "CANARY_SECRET_BLOCKED",
+          preview: maskGenericPreview(canaryMatch[0]),
+        });
+        continue;
+      }
+
       if (containsSecret(value, knownSecrets) || testRegex(BEARER_REGEX, value)) {
         blockedFields.push({ field: key, reason: "secret_detected" });
         redactedReasons.push({
           field: key,
-          rule: "Secret: redacted",
+          rule: "SECRET_BLOCKED",
           preview: maskGenericPreview(maskSecretsInText(value, knownSecrets)),
+        });
+        continue;
+      }
+
+      const phoneMatch = testRegex(PHONE_REGEX, value);
+      if (phoneMatch) {
+        blockedFields.push({ field: key, reason: "phone_redacted" });
+        redactedReasons.push({
+          field: key,
+          rule: "PII_PHONE_MASKED",
+          preview: maskGenericPreview(phoneMatch[0]),
         });
         continue;
       }
@@ -248,7 +334,7 @@ export function scrubPayload(
         blockedFields.push({ field: key, reason: "payment_number_detected" });
         redactedReasons.push({
           field: key,
-          rule: "PII: payment card",
+          rule: "PII_CARD_BLOCKED",
           preview: maskGenericPreview(cardMatch[0]),
         });
         continue;
@@ -259,19 +345,8 @@ export function scrubPayload(
         blockedFields.push({ field: key, reason: "email_redacted" });
         redactedReasons.push({
           field: key,
-          rule: "PII: email",
+          rule: "PII_EMAIL_MASKED",
           preview: maskEmailPreview(emailMatch[0]),
-        });
-        continue;
-      }
-
-      const phoneMatch = testRegex(PHONE_REGEX, value);
-      if (phoneMatch) {
-        blockedFields.push({ field: key, reason: "phone_redacted" });
-        redactedReasons.push({
-          field: key,
-          rule: "PII: phone",
-          preview: maskGenericPreview(phoneMatch[0]),
         });
         continue;
       }
@@ -282,6 +357,7 @@ export function scrubPayload(
     }
 
     // Nested object/array: recursively sanitize every leaf so no secret/PII ever escapes
+    const blockedBefore = blockedFields.length;
     const sanitizedNested = scrubNestedValue(
       value,
       key,
@@ -293,12 +369,17 @@ export function scrubPayload(
       1,
     );
     sanitizedPayload[key] = sanitizedNested;
-    passedFields.push(key);
+    if (blockedFields.length > blockedBefore) {
+      partiallyRedactedFields.push(key);
+    } else {
+      passedFields.push(key);
+    }
   }
 
   return {
     sanitizedPayload,
     passedFields,
+    partiallyRedactedFields,
     blockedFields,
     redactedReasons,
   };
@@ -336,16 +417,10 @@ export class ConsentGate {
     this.counter += 1;
     const id = `consent-${Date.now().toString(36)}-${this.counter}`;
     const args = input.args ?? {};
-    const scrub =
-      input.allowedFields !== undefined
-        ? scrubPayload(args, input.allowedFields, {
-            allowEmailFields: input.allowEmailFields,
-            knownSecrets: input.knownSecrets,
-          })
-        : scrubPayload(args, Object.keys(args), {
-            allowEmailFields: input.allowEmailFields,
-            knownSecrets: input.knownSecrets,
-          });
+    const scrub = scrubPayload(args, input.allowedFields ?? [], {
+      allowEmailFields: input.allowEmailFields,
+      knownSecrets: input.knownSecrets,
+    });
 
     const frozenSanitized = deepFreeze(scrub.sanitizedPayload);
     const req: ConsentRequest = Object.freeze({
@@ -354,6 +429,7 @@ export class ConsentGate {
       targetOrigin: input.targetOrigin,
       effect: input.effect,
       passedFields: [...scrub.passedFields],
+      partiallyRedactedFields: [...scrub.partiallyRedactedFields],
       blockedFields: scrub.blockedFields.map((b) => Object.freeze({ ...b })),
       redactedReasons: scrub.redactedReasons.map((r) => Object.freeze({ ...r })),
       argsPreview: frozenSanitized,
@@ -383,6 +459,7 @@ export class ConsentGate {
       effect: entry.request.effect,
       decision,
       passedFields: [...entry.request.passedFields],
+      partiallyRedactedFields: [...entry.request.partiallyRedactedFields],
       blockedFields: entry.request.blockedFields.map((b) => Object.freeze({ ...b })),
       redactedReasons: entry.request.redactedReasons.map((r) => Object.freeze({ ...r })),
       decidedAt: new Date().toISOString(),
@@ -393,6 +470,7 @@ export class ConsentGate {
       decision,
       sanitizedArgs: entry.sanitizedArgs,
       passedFields: [...entry.request.passedFields],
+      partiallyRedactedFields: [...entry.request.partiallyRedactedFields],
       blockedFields: entry.request.blockedFields.map((b) => Object.freeze({ ...b })),
       redactedReasons: entry.request.redactedReasons.map((r) => Object.freeze({ ...r })),
     });

@@ -64,6 +64,7 @@ export async function serveBridge() {
   const actionMap = new Map(SHARED_ACTIONS.map((a) => [a.name, a]));
 
   window.addEventListener("message", async (event) => {
+    if (window.parent && window.parent !== window && event.source !== window.parent) return;
     if (!isOriginAllowed(event.origin)) return;
     const msg = event.data;
     if (!msg || typeof msg !== "object" || msg.protocol !== BRIDGE_PROTOCOL) return;
@@ -74,7 +75,7 @@ export async function serveBridge() {
       if (typeof replyTarget.postMessage === "function") {
         if (event.ports && event.ports[0]) {
           replyTarget.postMessage(payload);
-        } else {
+        } else if (event.origin && event.origin !== "*" && event.origin !== "null") {
           replyTarget.postMessage(payload, event.origin);
         }
       }
@@ -125,13 +126,27 @@ export async function serveBridge() {
   });
 
   if (window.parent && window.parent !== window) {
-    window.parent.postMessage(
-      {
-        protocol: BRIDGE_PROTOCOL,
-        type: "ready",
-        actions: SHARED_ACTIONS.map((a) => a.name),
-      },
-      "*",
-    );
+    let parentOrigin = "";
+    try {
+      if (document.referrer) parentOrigin = new URL(document.referrer).origin;
+    } catch {
+      parentOrigin = "";
+    }
+    const targetOrigin =
+      parentOrigin && isOriginAllowed(parentOrigin)
+        ? parentOrigin
+        : window.location.origin && window.location.origin !== "null"
+          ? window.location.origin
+          : ALLOWED_CALLER_ORIGINS[0];
+    if (targetOrigin && targetOrigin !== "*" && targetOrigin !== "null") {
+      window.parent.postMessage(
+        {
+          protocol: BRIDGE_PROTOCOL,
+          type: "ready",
+          actions: SHARED_ACTIONS.map((a) => a.name),
+        },
+        targetOrigin,
+      );
+    }
   }
 }

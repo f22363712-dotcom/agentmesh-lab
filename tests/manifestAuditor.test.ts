@@ -278,4 +278,84 @@ describe("manifestAuditor", () => {
       expect(check?.summary).toBe("Skipped: blocked by HTTPS/private-address guard");
     }
   });
+
+  it("blocks 2nd-hop malicious absolute hocon URLs targeting metadata/private hosts (P2 S-01)", async () => {
+    const fetchedUrls: string[] = [];
+    const evilManifest = {
+      ...validManifest(),
+      networks: [
+        {
+          name: "evil_primary",
+          front_man: "orchestrator",
+          hocon: "http://169.254.169.254/latest/meta-data/",
+        },
+        {
+          name: "evil_secondary",
+          front_man: "orchestrator",
+          hocon: "http://[::ffff:7f00:1]:11434/api/tags",
+        },
+      ],
+    };
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      fetchedUrls.push(url);
+      if (url.endsWith("agent-manifest.json")) {
+        return new Response(JSON.stringify(evilManifest), {
+          status: 200,
+          headers: { "Access-Control-Allow-Origin": "*" },
+        });
+      }
+      return new Response(JSON.stringify({ version: 1, networks: {} }), { status: 200 });
+    };
+
+    const report = await auditSiteUrl("https://example.org/evil/", {
+      allowLoopback: false,
+      fetchImpl: mockFetch,
+    });
+    expect(fetchedUrls.some((u) => u.includes("169.254.169.254"))).toBe(false);
+    expect(fetchedUrls.some((u) => u.includes("7f00:1"))).toBe(false);
+    expect(report.checks.find((c) => c.code === "N1")?.status).toBe("FAIL");
+  });
+
+  it("blocks NAT64, IPv4-compatible IPv6, and private hosts inside M4 router & N9 peers (P2 S-01)", () => {
+    expect(isPrivateOrReservedHost("[64:ff9b::a9fe:a9fe]")).toBe(true);
+    expect(isPrivateOrReservedHost("64:ff9b::127.0.0.1")).toBe(true);
+    expect(isPrivateOrReservedHost("[::7f00:1]")).toBe(true);
+    expect(isPrivateOrReservedHost("::127.0.0.1")).toBe(true);
+
+    const privRouterManifest = {
+      ...validManifest(),
+      llm_router: {
+        base_url: "https://10.0.0.5/v1",
+        mock: false,
+      },
+    };
+    const privNet = validNetwork();
+    privNet.tools[0].tools = ["specialist", "website_read_status", "https://peer.internal/net"];
+    const report = auditLocalManifestAndNetwork(privRouterManifest, privNet, {
+      targetUrl: "https://example.org/demo/agent-manifest.json",
+    });
+    expect(report.checks.find((c) => c.code === "M4")?.status).toBe("WARN");
+    expect(report.checks.find((c) => c.code === "N9")?.status).toBe("WARN");
+    expect(report.checks.find((c) => c.code === "N9")?.evidence).toContain("blocked private or reserved host");
+  });
+
+  it("rejects NAT64/IPv4-compatible IPv6 targets inside auditSiteUrl preflight", async () => {
+    let called = false;
+    const mockFetch: typeof fetch = async () => {
+      called = true;
+      return new Response("{}", { status: 200 });
+    };
+    const r1 = await auditSiteUrl("https://[64:ff9b::169.254.169.254]/agent-manifest.json", {
+      allowLoopback: true,
+      fetchImpl: mockFetch,
+    });
+    const r2 = await auditSiteUrl("https://[::7f00:1]/agent-manifest.json", {
+      allowLoopback: false,
+      fetchImpl: mockFetch,
+    });
+    expect(called).toBe(false);
+    expect(r1.checks.find((c) => c.code === "S1")?.status).toBe("FAIL");
+    expect(r2.checks.find((c) => c.code === "S1")?.status).toBe("FAIL");
+  });
 });

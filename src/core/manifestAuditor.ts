@@ -99,17 +99,39 @@ function parseValidIpv4(ip: string): [number, number, number, number] | null {
   return [octets[0], octets[1], octets[2], octets[3]];
 }
 
-function extractIpv4FromMappedIpv6(clean: string): string | null {
-  // Dotted-quad form: ::ffff:127.0.0.1 or 0:0:0:0:0:ffff:127.0.0.1
-  const dotted = /^(?:(?:0{1,4}:){5}|::)ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/i.exec(clean);
-  if (dotted && parseValidIpv4(dotted[1])) {
-    return dotted[1];
+function extractIpv4FromTransitionIpv6(clean: string): string | null {
+  // IPv4-mapped: ::ffff:127.0.0.1 or 0:0:0:0:0:ffff:127.0.0.1
+  const mappedDotted = /^(?:(?:0{1,4}:){5}|::)ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/i.exec(clean);
+  if (mappedDotted && parseValidIpv4(mappedDotted[1])) {
+    return mappedDotted[1];
   }
-  // WHATWG hex-normalized form: ::ffff:7f00:1 or ::ffff:a9fe:a9fe
-  const hex = /^(?:(?:0{1,4}:){5}|::)ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(clean);
-  if (hex) {
-    const hi = parseInt(hex[1], 16);
-    const lo = parseInt(hex[2], 16);
+  // WHATWG hex-normalized IPv4-mapped: ::ffff:7f00:1 or ::ffff:a9fe:a9fe
+  const mappedHex = /^(?:(?:0{1,4}:){5}|::)ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(clean);
+  if (mappedHex) {
+    const hi = parseInt(mappedHex[1], 16);
+    const lo = parseInt(mappedHex[2], 16);
+    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  }
+  // NAT64 well-known prefix 64:ff9b::/96 (dotted-quad or hex)
+  const nat64Dotted = /^0*64:0*ff9b::(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/i.exec(clean);
+  if (nat64Dotted && parseValidIpv4(nat64Dotted[1])) {
+    return nat64Dotted[1];
+  }
+  const nat64Hex = /^0*64:0*ff9b:(?:0{1,4}:){0,4}:?([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(clean);
+  if (nat64Hex) {
+    const hi = parseInt(nat64Hex[1], 16);
+    const lo = parseInt(nat64Hex[2], 16);
+    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  }
+  // IPv4-compatible IPv6 ::a.b.c.d or ::7f00:1 (deprecated RFC 4291)
+  const compatDotted = /^(?:(?:0{1,4}:){6}|::)(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/i.exec(clean);
+  if (compatDotted && parseValidIpv4(compatDotted[1])) {
+    return compatDotted[1];
+  }
+  const compatHex = /^(?:(?:0{1,4}:){6}|::)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(clean);
+  if (compatHex) {
+    const hi = parseInt(compatHex[1], 16);
+    const lo = parseInt(compatHex[2], 16);
     return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
   }
   return null;
@@ -133,9 +155,9 @@ export function isLoopbackHost(hostname: string): boolean {
   }
   const octets = parseValidIpv4(clean);
   if (octets && octets[0] === 127) return true;
-  const mappedIpv4 = extractIpv4FromMappedIpv6(clean);
-  if (mappedIpv4) {
-    const mappedOctets = parseValidIpv4(mappedIpv4);
+  const embeddedIpv4 = extractIpv4FromTransitionIpv6(clean);
+  if (embeddedIpv4) {
+    const mappedOctets = parseValidIpv4(embeddedIpv4);
     if (mappedOctets && mappedOctets[0] === 127) return true;
   }
   return false;
@@ -168,14 +190,15 @@ export function isPrivateOrReservedHost(hostname: string): boolean {
     return false;
   }
 
-  // IPv6 private / link-local / unspecified / multicast / IPv4-mapped
+  // IPv6 private / link-local / unspecified / multicast / NAT64 / IPv4-mapped / IPv4-compatible
   if (clean.includes(":")) {
-    const mappedIpv4 = extractIpv4FromMappedIpv6(clean);
-    if (mappedIpv4) return isPrivateOrReservedHost(mappedIpv4);
+    const embeddedIpv4 = extractIpv4FromTransitionIpv6(clean);
+    if (embeddedIpv4) return isPrivateOrReservedHost(embeddedIpv4);
 
     if (
       clean === "::" ||
       clean === "0:0:0:0:0:0:0:0" ||
+      /^0*64:0*ff9b:/i.test(clean) ||
       /^f[cd][0-9a-f]{0,2}:/i.test(clean) ||
       /^fe[89ab][0-9a-f]:/i.test(clean) ||
       /^ff[0-9a-f]{2}:/i.test(clean)
@@ -543,7 +566,7 @@ export function auditLocalManifestAndNetwork(
         try {
           const parsed = new URL(candidate);
           host = parsed.hostname.toLowerCase();
-          if (parsed.protocol === "https:" && !isLoopbackHost(host)) {
+          if (parsed.protocol === "https:" && !isPrivateOrReservedHost(host)) {
             if (KEYED_PROVIDERS.has(host) && (router.mock === true || router.publisher_funded === true)) {
               m4Status = "WARN";
               m4Summary = `Keyed provider ${host} must not set mock=true or publisher_funded=true.`;
@@ -1120,7 +1143,11 @@ function validatePeerUrl(raw: string, allowLoopback: boolean): string | null {
   } catch {
     return "malformed URL";
   }
-  if (parsed.protocol !== "https:" && !(allowLoopback && isLoopbackHost(parsed.hostname))) {
+  const loopback = isLoopbackHost(parsed.hostname);
+  if (isPrivateOrReservedHost(parsed.hostname) && !(allowLoopback && loopback)) {
+    return "blocked private or reserved host";
+  }
+  if (parsed.protocol !== "https:" && !(allowLoopback && loopback)) {
     return "must use https://";
   }
   if (parsed.pathname.endsWith("/")) return "trailing slash";
@@ -1219,12 +1246,38 @@ export async function auditSiteUrl(
   }> = [];
 
   if (manifestRes.data && !options.signal?.aborted) {
-    linksRes = await fetchJsonTimed(new URL("links.json", baseFolder).href);
+    const linksUrl = new URL("links.json", baseFolder).href;
+    const linksCheck = validateTargetUrl(linksUrl, allowLoopback);
+    if (linksCheck.ok) {
+      linksRes = await fetchJsonTimed(linksCheck.url!.href);
+    } else {
+      linksRes = { data: null, ms: 0 };
+    }
     const nets = manifestRes.data.networks;
     if (Array.isArray(nets)) {
       if (isPlainObject(nets[0]) && typeof nets[0].hocon === "string" && !options.signal?.aborted) {
-        const netUrl = new URL(nets[0].hocon, baseFolder).href;
-        networkRes = await fetchJsonTimed(netUrl);
+        let netUrl: string | null = null;
+        try {
+          netUrl = new URL(nets[0].hocon, baseFolder).href;
+        } catch {
+          netUrl = null;
+        }
+        if (netUrl) {
+          const netCheck = validateTargetUrl(netUrl, allowLoopback);
+          if (netCheck.ok) {
+            networkRes = await fetchJsonTimed(netCheck.url!.href);
+          } else {
+            networkRes = { data: null, cors: null, ms: 0 };
+            additionalNetworks.push({
+              name: typeof nets[0].name === "string" ? nets[0].name : "network_0",
+              hocon: nets[0].hocon,
+              data: null,
+              cors: null,
+              ms: 0,
+              error: `SSRF guard blocked sub-resource: ${netCheck.reason ?? "blocked"}`,
+            });
+          }
+        }
       }
       for (let i = 1; i < Math.min(nets.length, 20); i += 1) {
         if (options.signal?.aborted) break;
@@ -1239,7 +1292,19 @@ export async function auditSiteUrl(
           additionalNetworks.push({ name, hocon, data: null, cors: null, ms: 0, error: "malformed hocon URL" });
           continue;
         }
-        const extraRes = await fetchJsonTimed(netUrl);
+        const subCheck = validateTargetUrl(netUrl, allowLoopback);
+        if (!subCheck.ok) {
+          additionalNetworks.push({
+            name,
+            hocon,
+            data: null,
+            cors: null,
+            ms: 0,
+            error: `SSRF guard blocked sub-resource: ${subCheck.reason ?? "blocked"}`,
+          });
+          continue;
+        }
+        const extraRes = await fetchJsonTimed(subCheck.url!.href);
         additionalNetworks.push({
           name,
           hocon,

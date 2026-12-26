@@ -15,7 +15,7 @@ import {
   type OnEdgesChange,
   type OnNodesChange,
 } from "@xyflow/react";
-import { Check, Link2, RotateCcw } from "lucide-react";
+import { Check, FlaskConical, Link2, RotateCcw } from "lucide-react";
 import {
   CANVAS_PRESETS,
   formatMs,
@@ -51,6 +51,7 @@ function LabeledMeshEdge({
   });
 
   const tooltip = data?.fullFields ?? (typeof label === "string" ? label : undefined);
+  const edgeState = data?.edgeState ?? "idle";
 
   return (
     <>
@@ -64,7 +65,15 @@ function LabeledMeshEdge({
               transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
               pointerEvents: "all",
             }}
-            className="nodrag nopan rounded-full border border-white/10 bg-[#0E121B]/95 px-2.5 py-0.5 font-mono text-[10px] leading-tight text-slate-300 shadow-[0_6px_16px_-4px_rgba(0,0,0,0.7)] backdrop-blur-sm whitespace-nowrap"
+            className={`nodrag nopan rounded-full border px-2.5 py-0.5 font-mono text-[10px] leading-tight shadow-[0_6px_16px_-4px_rgba(0,0,0,0.7)] backdrop-blur-sm whitespace-nowrap transition-colors ${
+              edgeState === "consent"
+                ? "border-amber-400/45 bg-[#1B1408]/95 text-amber-200"
+                : edgeState === "running"
+                  ? "border-emerald-400/45 bg-[#071A14]/95 text-emerald-200"
+                  : edgeState === "blocked" || edgeState === "skipped"
+                    ? "border-white/10 bg-[#0D1017]/85 text-slate-500"
+                    : "border-white/10 bg-[#0E121B]/95 text-slate-300"
+            }`}
           >
             {label}
           </div>
@@ -94,7 +103,7 @@ function FlowViewportSync({
   useEffect(() => {
     const id = window.requestAnimationFrame(() => {
       void fitView({
-        padding: orientation === "vertical" ? 0.16 : 0.15,
+        padding: orientation === "vertical" ? 0.16 : 0.18,
         minZoom: orientation === "vertical" ? 0.62 : 0.78,
         maxZoom: orientation === "vertical" ? 1 : 1.12,
         duration: 180,
@@ -117,7 +126,9 @@ interface MeshCanvasProps {
   onEdgesChange: OnEdgesChange<MeshFlowEdge>;
   onConnect: OnConnect;
   onSelectNode: (nodeId: string | null) => void;
+  highlightedNodeId?: string | null;
   onResetLayout: () => void;
+  onRunCanaryTest?: () => void;
   isRunning: boolean;
   lastRunDurationMs: number | null;
   latestRunConsentCount: number;
@@ -136,7 +147,9 @@ export function MeshCanvas({
   onEdgesChange,
   onConnect,
   onSelectNode,
+  highlightedNodeId,
   onResetLayout,
+  onRunCanaryTest,
   isRunning,
   lastRunDurationMs,
   latestRunConsentCount,
@@ -145,21 +158,66 @@ export function MeshCanvas({
 }: MeshCanvasProps) {
   const [copiedLink, setCopiedLink] = useState(false);
 
-  const styledEdges = edges.map((edge) => ({
-    ...edge,
-    type: edge.type ?? "labeledMesh",
-    className: isRunning ? "agentmesh-edge-running" : "",
-    markerEnd: {
-      type: MarkerType.ArrowClosed,
-      width: 13,
-      height: 13,
-      color: isRunning ? "#10B981" : "#475569",
-    },
-    style: {
-      stroke: isRunning ? "#10B981" : "#334155",
-      strokeWidth: isRunning ? 2 : 1.5,
-    },
-  }));
+  const nodeStatusMap = new Map(nodes.map((n) => [n.id, n.data.status]));
+
+  const displayNodes = highlightedNodeId
+    ? nodes.map((n) => ({ ...n, selected: n.id === highlightedNodeId || n.selected }))
+    : nodes;
+
+  const styledEdges = edges.map((edge) => {
+    const targetStatus = nodeStatusMap.get(edge.target) ?? "idle";
+    const sourceStatus = nodeStatusMap.get(edge.source) ?? "idle";
+
+    const edgeState: "idle" | "running" | "consent" | "done" | "blocked" | "skipped" =
+      targetStatus === "awaiting_consent"
+        ? "consent"
+        : isRunning && targetStatus === "running"
+          ? "running"
+          : targetStatus === "skipped"
+            ? "skipped"
+            : targetStatus === "cancelled" || targetStatus === "error"
+              ? "blocked"
+              : sourceStatus === "done" && targetStatus === "done"
+                ? "done"
+                : isRunning
+                  ? "running"
+                  : "idle";
+
+    const stroke =
+      edgeState === "consent"
+        ? "#F59E0B"
+        : edgeState === "running" || edgeState === "done"
+          ? "#10B981"
+          : edgeState === "blocked"
+            ? "#EF4444"
+            : edgeState === "skipped"
+              ? "#475569"
+              : "#3B4659";
+
+    return {
+      ...edge,
+      type: edge.type ?? "labeledMesh",
+      data: { ...edge.data, edgeState },
+      className:
+        edgeState === "consent"
+          ? "agentmesh-edge-consent"
+          : edgeState === "running"
+            ? "agentmesh-edge-running"
+            : edgeState === "skipped"
+              ? "agentmesh-edge-skipped"
+              : "",
+      markerEnd: {
+        type: MarkerType.ArrowClosed,
+        width: 14,
+        height: 14,
+        color: stroke,
+      },
+      style: {
+        stroke,
+        strokeWidth: edgeState === "consent" || edgeState === "running" ? 2 : 1.5,
+      },
+    };
+  });
 
   const hasAwaitingConsent = nodes.some((n) => n.data.status === "awaiting_consent");
   const hasErrorOrDenied = nodes.some(
@@ -169,9 +227,9 @@ export function MeshCanvas({
       (typeof n.data.failCount === "number" && n.data.failCount > 0),
   );
 
-  // Subtle living ambient radial dome behind React Flow canvas (<=10% opacity)
+  // Subtle living ambient radial dome behind React Flow canvas
   const ambientGlowColor = hasAwaitingConsent
-    ? "rgba(245, 158, 11, 0.10)"
+    ? "rgba(245, 158, 11, 0.11)"
     : hasErrorOrDenied
       ? "rgba(239, 68, 68, 0.095)"
       : "rgba(16, 185, 129, 0.085)";
@@ -208,7 +266,7 @@ export function MeshCanvas({
 
       {/* Floating Apple/Linear Frosted Pill Dock — Top Center */}
       <div className="pointer-events-none absolute inset-x-3 top-3.5 z-20 flex justify-center">
-        <div className="pointer-events-auto flex max-w-full items-center gap-1 rounded-full border border-white/[0.08] bg-[#0D1017]/80 p-1 shadow-[0_14px_34px_-12px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-xl">
+        <div className="pointer-events-auto flex max-w-full items-center gap-1 rounded-full border border-white/[0.08] bg-[#0D1017]/82 p-1 shadow-[0_14px_34px_-12px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-xl">
           <div
             role="group"
             aria-label="Canvas topology presets"
@@ -245,6 +303,19 @@ export function MeshCanvas({
 
           <span className="mx-0.5 h-4 w-px bg-white/[0.08]" aria-hidden="true" />
 
+          {onRunCanaryTest && (
+            <button
+              type="button"
+              disabled={isRunning}
+              onClick={onRunCanaryTest}
+              title="Run red-team Canary simulation with synthetic secret, PII email, phone, card, and unlisted field"
+              className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium text-amber-300/90 whitespace-nowrap transition-colors hover:bg-amber-500/15 hover:text-amber-200 disabled:opacity-45"
+            >
+              <FlaskConical className="h-3.5 w-3.5" strokeWidth={1.6} />
+              <span className="hidden sm:inline">Canary Test</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={handleCopyShareLink}
@@ -275,7 +346,7 @@ export function MeshCanvas({
 
       <div className="relative z-10 h-full w-full flex-1">
         <ReactFlow
-          nodes={nodes}
+          nodes={displayNodes}
           edges={styledEdges}
           nodeTypes={nodeTypes}
           edgeTypes={edgeTypes}
@@ -286,7 +357,7 @@ export function MeshCanvas({
           onPaneClick={() => onSelectNode(null)}
           fitView
           fitViewOptions={{
-            padding: orientation === "vertical" ? 0.16 : 0.15,
+            padding: orientation === "vertical" ? 0.16 : 0.18,
             minZoom: orientation === "vertical" ? 0.62 : 0.78,
             maxZoom: orientation === "vertical" ? 1 : 1.12,
           }}
@@ -307,6 +378,7 @@ export function MeshCanvas({
                 if (st === "done") return "#10B981";
                 if (st === "awaiting_consent") return "#F59E0B";
                 if (st === "error" || st === "cancelled") return "#EF4444";
+                if (st === "skipped") return "#64748B";
                 return "#475569";
               }}
               maskColor="rgba(6, 8, 12, 0.72)"
@@ -336,7 +408,7 @@ export function MeshCanvas({
         ) : lastRunDurationMs !== null ? (
           <>
             <span className="tabular-nums text-slate-200">
-              Last run {formatMs(lastRunDurationMs)}
+              Machine {formatMs(lastRunDurationMs)}
             </span>
             <span className="text-[#8B95A5]">·</span>
             <span className="tabular-nums">

@@ -5,7 +5,14 @@
 
 import type { ConsentAuditEntry, ConsentDecision } from "./consentGate";
 
-export type NodeRunStatus = "idle" | "running" | "awaiting_consent" | "done" | "error" | "cancelled";
+export type NodeRunStatus =
+  | "idle"
+  | "running"
+  | "awaiting_consent"
+  | "done"
+  | "error"
+  | "cancelled"
+  | "skipped";
 export type RunMode = "showcase" | "byok";
 export type RunStatus = "running" | "completed" | "error" | "cancelled";
 
@@ -28,6 +35,8 @@ export interface NodeTrace {
   readonly startedAt: string;
   readonly endedAt?: string;
   readonly latencyMs: number;
+  readonly probeMs?: number;
+  readonly humanWaitMs?: number;
   readonly outputText: string;
   readonly error?: string;
   readonly toolCalls: ToolTrace[];
@@ -42,6 +51,9 @@ export interface RunSnapshot {
   readonly startedAt: string;
   readonly endedAt: string;
   readonly totalDurationMs: number;
+  readonly machineDurationMs?: number;
+  readonly humanWaitMs?: number;
+  readonly isCanary?: boolean;
   readonly finalOutput: string;
   readonly nodeTraces: NodeTrace[];
   readonly consentEvents: ConsentAuditEntry[];

@@ -27,6 +27,7 @@ function makeReadAndIrreversibleTools(executed: string[]): AgentToolDef[] {
       description: "Dispatch a cross-site workflow.",
       effect: "irreversible",
       targetOrigin: "https://f22363712-dotcom.github.io",
+      allowedFields: ["peerId"],
       parameters: {
         type: "object",
         properties: { peerId: { type: "string" } },
@@ -665,5 +666,91 @@ describe("agentRuntime", () => {
     });
     expect(fetchCalled).toBe(false);
     expect(snap.status).toBe("cancelled");
+  });
+
+  it("propagates skipped status to disconnected and upstream-blocked DAG nodes (P2 DAG)", async () => {
+    const fetchedUrls: string[] = [];
+    const mockFetch: typeof fetch = async (input) => {
+      fetchedUrls.push(String(input));
+      if (String(input).endsWith("agent-manifest.json")) {
+        return new Response(
+          JSON.stringify({
+            brand: "Mock",
+            networks: [{ name: "m", front_man: "a", hocon: "./m.network.json" }],
+            llm_router: { base_url: "https://api.otari.ai/api/v1", mock: false },
+            peer_policy: { mode: "closed" },
+          }),
+          { status: 200, headers: { "Access-Control-Allow-Origin": "*" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({ tools: [{ name: "a", instructions: "ok", tools: [] }] }),
+        { status: 200, headers: { "Access-Control-Allow-Origin": "*" } },
+      );
+    };
+
+    const gate = new ConsentGate();
+    const unsub = gate.subscribe((pending) => {
+      if (pending.length > 0) {
+        setTimeout(() => gate.decide(pending[0].id, "denied"), 60);
+      }
+    });
+
+    // Chain: orchestrator -> policy_sentinel -> downstream_peer + disconnected orphan_peer
+    const snap = await runShowcasePipeline({
+      prompt: "Test DAG blocking",
+      consentGate: gate,
+      fetchImpl: mockFetch,
+      canvasNodes: [
+        { id: "mesh_orchestrator", label: "Orchestrator", kind: "agent", manifestUrl: "./agent-manifest.json" },
+        { id: "policy_sentinel", label: "Policy Sentinel", kind: "peer", manifestUrl: "https://example.org/ps/agent-manifest.json" },
+        { id: "downstream_peer", label: "Downstream Peer", kind: "peer", manifestUrl: "https://example.org/down/agent-manifest.json" },
+        { id: "orphan_peer", label: "Orphan Peer", kind: "peer", manifestUrl: "https://example.org/orphan/agent-manifest.json" },
+      ],
+      canvasEdges: [
+        { source: "mesh_orchestrator", target: "policy_sentinel" },
+        { source: "policy_sentinel", target: "downstream_peer" },
+      ],
+    });
+    unsub();
+
+    expect(snap.nodeTraces.find((t) => t.nodeId === "policy_sentinel")?.status).toBe("cancelled");
+    expect(snap.nodeTraces.find((t) => t.nodeId === "downstream_peer")?.status).toBe("skipped");
+    expect(snap.nodeTraces.find((t) => t.nodeId === "downstream_peer")?.outputText).toContain("Blocked by upstream");
+    expect(snap.nodeTraces.find((t) => t.nodeId === "orphan_peer")?.status).toBe("skipped");
+    expect(snap.nodeTraces.find((t) => t.nodeId === "orphan_peer")?.outputText).toContain("Unreachable from orchestrator");
+    expect(fetchedUrls.some((u) => u.includes("/down/"))).toBe(false);
+    expect(fetchedUrls.some((u) => u.includes("/orphan/"))).toBe(false);
+    // Human wait duration is separated from machine probe duration
+    expect(snap.humanWaitMs ?? 0).toBeGreaterThanOrEqual(40);
+    expect(snap.machineDurationMs ?? 0).toBeGreaterThanOrEqual(1);
+    expect(snap.nodeTraces.find((t) => t.nodeId === "policy_sentinel")?.humanWaitMs ?? 0).toBeGreaterThanOrEqual(40);
+  });
+
+  it("terminates cleanly on cyclic DAG edges without infinite loops", async () => {
+    const mockFetch: typeof fetch = async () =>
+      new Response(JSON.stringify({}), { status: 404 });
+    const gate = new ConsentGate();
+    const unsub = gate.subscribe((pending) => {
+      if (pending.length > 0) gate.decide(pending[0].id, "approved");
+    });
+    const snap = await runShowcasePipeline({
+      prompt: "Cycle check",
+      consentGate: gate,
+      fetchImpl: mockFetch,
+      canvasNodes: [
+        { id: "mesh_orchestrator", label: "Orchestrator", kind: "agent", manifestUrl: "./agent-manifest.json" },
+        { id: "peer_a", label: "Peer A", kind: "peer", manifestUrl: "https://example.org/a/agent-manifest.json" },
+        { id: "peer_b", label: "Peer B", kind: "peer", manifestUrl: "https://example.org/b/agent-manifest.json" },
+      ],
+      canvasEdges: [
+        { source: "mesh_orchestrator", target: "peer_a" },
+        { source: "peer_a", target: "peer_b" },
+        { source: "peer_b", target: "peer_a" },
+      ],
+    });
+    unsub();
+    expect(snap.nodeTraces.some((t) => t.nodeId === "peer_a")).toBe(true);
+    expect(snap.nodeTraces.some((t) => t.nodeId === "peer_b")).toBe(true);
   });
 });

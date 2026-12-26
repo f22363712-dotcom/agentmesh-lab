@@ -171,14 +171,29 @@ def main() -> int:
                 checks["consent_modal_title"] = dialog.locator("#consent-modal-title").inner_text()
                 record_shot(page, "02_desktop_consent_modal.png")
 
-                # 3. Approve & Dispatch -> pipeline completes
+                # 3. Approve & Dispatch -> wait until ALL nodes settle out of Running/Awaiting consent
                 dialog.get_by_role("button", name="Approve & Dispatch").click()
                 dialog.wait_for(state="hidden", timeout=8000)
-                page.wait_for_timeout(700)
+                page.get_by_role("button", name="Run Pipeline").wait_for(state="visible", timeout=20000)
+                page.wait_for_function(
+                    """() => {
+                      const nodes = [...document.querySelectorAll('.react-flow__node')];
+                      return nodes.length > 0 && nodes.every(n => {
+                        const txt = n.innerText.toLowerCase();
+                        return !txt.includes('awaiting consent') && !txt.includes('running');
+                      });
+                    }""",
+                    timeout=20000,
+                )
+                page.wait_for_timeout(450)
                 canvas_text = page.locator(".react-flow").inner_text()
                 sidebar_text = page.locator("aside").first.inner_text()
                 checks["audit_badge_synced_canvas"] = "pass" in canvas_text.lower()
                 checks["audit_badge_synced_sidebar"] = "PASS" in sidebar_text
+                checks["pipeline_done_all_settled"] = (
+                    "awaiting consent" not in canvas_text.lower()
+                    and "running" not in canvas_text.lower()
+                )
                 record_shot(page, "03_desktop_pipeline_done.png")
 
                 # 4. Real live audit of Policy Sentinel companion peer
@@ -191,7 +206,7 @@ def main() -> int:
                 right_panel.get_by_text("ms total", exact=False).first.wait_for(
                     state="visible", timeout=20000
                 )
-                right_panel.get_by_text("manifest", exact=True).first.wait_for(
+                right_panel.get_by_text("manifest", exact=False).first.wait_for(
                     state="visible", timeout=10000
                 )
                 right_panel.get_by_text("Running live conformance checks...").wait_for(
@@ -215,12 +230,31 @@ def main() -> int:
                 dialog.wait_for(state="hidden", timeout=8000)
                 page.wait_for_timeout(500)
                 page.get_by_role("button", name="Traces & Diff").click()
-                page.wait_for_selector("text=Pipeline Steps (5)", timeout=8000)
+                page.wait_for_selector("text=Pipeline Steps", timeout=8000)
                 page.wait_for_timeout(400)
                 traces_text = page.locator("aside").last.inner_text()
                 checks["traces_unified_denied_label"] = "denied" in traces_text.lower()
                 checks["traces_kpi_changed_text"] = "changed" in traces_text.lower()
+                checks["traces_early_exit_label"] = "early exit: denied" in traces_text.lower()
                 record_shot(page, "05_desktop_traces_diff.png")
+
+                # 11. Canary Test (Red-Team Simulation) -> Stripe-style contract table modal
+                canary_btn = page.get_by_role("button", name="Canary Test")
+                canary_btn.click()
+                dialog.wait_for(state="visible", timeout=20000)
+                page.wait_for_timeout(350)
+                canary_text = dialog.inner_text()
+                checks["canary_shows_canary_rule"] = "CANARY_SECRET_BLOCKED" in canary_text
+                checks["canary_shows_email_rule"] = "PII_EMAIL_MASKED" in canary_text
+                checks["canary_shows_phone_rule"] = "PII_PHONE_MASKED" in canary_text
+                checks["canary_shows_card_rule"] = "PII_CARD_BLOCKED" in canary_text
+                checks["canary_shows_unlisted_rule"] = "STRIPPED_UNLISTED" in canary_text
+                checks["canary_shows_allowlist_pass"] = "ALLOWLIST_PASS" in canary_text
+                record_shot(page, "11_desktop_canary_modal.png")
+                page.keyboard.press("Escape")
+                dialog.wait_for(state="hidden", timeout=8000)
+                page.get_by_role("button", name="Run Pipeline").wait_for(state="visible", timeout=15000)
+                page.wait_for_timeout(300)
 
                 # 6. Probe invalid/private URL http://10.0.0.1/ -> clean error + recovery CTA
                 probe_error_phase = True
@@ -340,7 +374,7 @@ def main() -> int:
         "consoleErrors": console_errors,
         "consoleWarnings": console_warnings,
         "pageErrors": page_errors,
-        "ok": len(console_errors) == 0 and len(page_errors) == 0 and len(screenshots) == 10,
+        "ok": len(console_errors) == 0 and len(console_warnings) == 0 and len(page_errors) == 0 and len(screenshots) >= 10,
     }
     report_path = out_dir / "qa_report.json"
     report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")

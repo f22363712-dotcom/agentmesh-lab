@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
+  ArrowRight,
   ChevronDown,
   ChevronRight,
   Loader2,
@@ -15,14 +16,10 @@ interface ChatConsentTabProps {
   isRunning: boolean;
   hasApiKey: boolean;
   providerLabel: string;
+  hasPendingConsent?: boolean;
+  onReviewGate?: () => void;
   onSendPrompt: (prompt: string) => void;
 }
-
-const SAMPLE_PROMPTS = [
-  "Inspect Policy Sentinel",
-  "Dispatch peer review",
-  "Compare latest traces",
-];
 
 export function ChatConsentTab({
   messages,
@@ -30,6 +27,8 @@ export function ChatConsentTab({
   isRunning,
   hasApiKey,
   providerLabel,
+  hasPendingConsent = false,
+  onReviewGate,
   onSendPrompt,
 }: ChatConsentTabProps) {
   const [input, setInput] = useState("");
@@ -38,7 +37,7 @@ export function ChatConsentTab({
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.length, isRunning]);
+  }, [messages.length, isRunning, hasPendingConsent]);
 
   const submitMessage = () => {
     const trimmed = input.trim();
@@ -107,7 +106,6 @@ export function ChatConsentTab({
                 </span>
               </div>
 
-              {/* Render exact verbatim text so conformance markers remain visible */}
               <div className="whitespace-pre-wrap break-words text-slate-200">{msg.text}</div>
 
               {/* Single-line monospace execution logs */}
@@ -207,7 +205,7 @@ export function ChatConsentTab({
           );
         })}
 
-        {/* Compact unboxed 3-step Welcome Strip */}
+        {/* Single-source clickable Quick Start 01/02/03 cards (no duplicate chips below) */}
         {messages.length <= 1 && !isRunning && (
           <div className="pt-2">
             <div className="spec-label mb-2">Quick Start</div>
@@ -236,7 +234,7 @@ export function ChatConsentTab({
                   key={item.step}
                   type="button"
                   onClick={() => onSendPrompt(item.prompt)}
-                  className="group flex w-full items-start gap-3 py-2.5 text-left transition-colors hover:bg-white/[0.025] -mx-1.5 px-1.5 rounded-md"
+                  className="group -mx-1.5 flex w-full items-start gap-3 rounded-md px-1.5 py-2.5 text-left transition-colors hover:bg-white/[0.03]"
                 >
                   <span className="mt-0.5 font-mono text-[10.5px] font-semibold text-emerald-400">
                     {item.step}
@@ -257,7 +255,32 @@ export function ChatConsentTab({
           </div>
         )}
 
-        {isRunning && (
+        {/* Inline Consent Gate recall row whenever a gate is waiting */}
+        {hasPendingConsent && (
+          <div className="rounded-xl border border-amber-400/30 bg-amber-500/[0.08] px-3.5 py-3 text-[12px]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 font-medium text-amber-200">
+                <ShieldAlert className="h-3.5 w-3.5 text-amber-400" strokeWidth={1.8} />
+                Awaiting visitor approval
+              </span>
+              {onReviewGate && (
+                <button
+                  type="button"
+                  onClick={onReviewGate}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-200 transition-colors hover:bg-amber-500/30"
+                >
+                  Review Gate
+                  <ArrowRight className="h-3 w-3" strokeWidth={2} />
+                </button>
+              )}
+            </div>
+            <p className="mt-1 text-[11px] text-amber-200/75">
+              Execution is paused until you approve or deny the outbound payload contract.
+            </p>
+          </div>
+        )}
+
+        {isRunning && !hasPendingConsent && (
           <div className="flex items-center gap-2 border-l-2 border-emerald-500/70 pl-3.5 text-[12px] text-emerald-300">
             <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.5} />
             Running orchestrator turn…
@@ -267,25 +290,8 @@ export function ChatConsentTab({
         <div ref={bottomRef} />
       </div>
 
-      {/* Subtle obsidian hairline quick-prompt chips */}
-      {messages.length <= 2 && (
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-t border-white/[0.05] px-4 pt-2.5 pb-1">
-          {SAMPLE_PROMPTS.map((sample) => (
-            <button
-              key={sample}
-              type="button"
-              disabled={isRunning}
-              onClick={() => onSendPrompt(sample)}
-              className="rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[11px] font-medium text-slate-300 transition hover:bg-white/[0.07] hover:text-emerald-200 disabled:opacity-40"
-            >
-              {sample}
-            </button>
-          ))}
-        </div>
-      )}
-
       {/* Recessed .obsidian-well bottom composer */}
-      <div className="shrink-0 px-3.5 pb-3.5 pt-2">
+      <div className="shrink-0 border-t border-white/[0.05] px-3.5 pb-3.5 pt-2.5">
         <div className="obsidian-well flex items-end gap-2 rounded-xl p-2">
           <textarea
             data-agent-check="input"

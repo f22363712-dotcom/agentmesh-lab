@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -25,6 +25,7 @@ interface PeerSidebarProps {
   probingId: string | null;
   probeError: string | null;
   isProbingUrl: boolean;
+  presetKey?: string;
   onProbeCustomUrl: (url: string) => void;
   onUsePolicySentinel: () => void;
   onAddPeerToCanvas: (peer: VerifiedPeerEntry) => void;
@@ -38,12 +39,18 @@ export function PeerSidebar({
   probingId,
   probeError,
   isProbingUrl,
+  presetKey,
   onProbeCustomUrl,
   onUsePolicySentinel,
   onAddPeerToCanvas,
   onInspectPeer,
 }: PeerSidebarProps) {
   const [urlInput, setUrlInput] = useState("");
+
+  // Clear stale invalid probe text (e.g., http://10.0.0.1/) when switching topology presets
+  useEffect(() => {
+    setUrlInput("");
+  }, [presetKey]);
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -59,7 +66,7 @@ export function PeerSidebar({
         <div className="flex items-center justify-between">
           <h2 className="spec-label">Peer Registry</h2>
           <span className="tabular-nums font-mono text-[10px] text-[#8B95A5]">
-            {peers.length} verified
+            {peers.length} peers
           </span>
         </div>
 
@@ -70,7 +77,7 @@ export function PeerSidebar({
               type="text"
               value={urlInput}
               onChange={(e) => setUrlInput(e.target.value)}
-              placeholder="https://site.example/"
+              placeholder="https://peer-node.example.dev"
               aria-label="Custom site manifest URL"
               className="min-w-0 flex-1 bg-transparent pl-0.5 font-mono text-[11px] text-slate-100 placeholder:text-[#8B95A5] focus:outline-none"
             />
@@ -122,7 +129,7 @@ export function PeerSidebar({
         )}
       </div>
 
-      {/* Borderless flat peer rows separated ONLY by 1px rgba(255,255,255,0.05) hairlines */}
+      {/* Borderless flat peer rows separated by hairlines */}
       <div className="relative min-h-0 flex-1">
         <div className="h-full overflow-y-auto pb-8">
           {peers.map((peer) => {
@@ -137,12 +144,28 @@ export function PeerSidebar({
                 ? "bg-emerald-400 shadow-[0_0_8px_rgba(16,185,129,0.75)]"
                 : "bg-slate-600";
 
+            // Distinct trust-tier micro-labels replacing repetitive `BRIDGE` spam
+            const trustLabel = isCompanion
+              ? "LOCAL"
+              : stats && stats.report.failCount === 0
+                ? "VERIFIED"
+                : "COMMUNITY";
+            const trustClass = isCompanion
+              ? "text-sky-400/90"
+              : stats && stats.report.failCount === 0
+                ? "text-emerald-400/90"
+                : "text-[#8B95A5]";
+
             return (
               <div
                 key={peer.id}
-                className="group border-b border-white/[0.05] px-3.5 py-2.5 transition-colors hover:bg-white/[0.025]"
+                className={`group relative border-b border-white/[0.05] px-3.5 py-2.5 transition-all hover:bg-white/[0.025] ${
+                  onCanvas
+                    ? "border-l-2 border-l-emerald-400/80"
+                    : "border-l-2 border-l-transparent opacity-78 hover:opacity-100"
+                }`}
               >
-                {/* Line 1: LED + Peer name + unboxed BRIDGE mono tag */}
+                {/* Line 1: LED + Peer name + trust-tier label */}
                 <div className="flex items-center gap-2">
                   <span
                     aria-hidden="true"
@@ -150,22 +173,22 @@ export function PeerSidebar({
                   />
                   <span
                     title={peer.name}
-                    className="min-w-0 flex-1 truncate text-[13px] font-medium text-slate-100"
+                    className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-slate-100"
                   >
                     {peer.name}
                   </span>
-                  {peer.hasBridge && (
-                    <span className="shrink-0 font-mono text-[9px] uppercase tracking-[0.1em] text-emerald-400/80">
-                      BRIDGE
-                    </span>
-                  )}
+                  <span
+                    className={`shrink-0 font-mono text-[8.5px] uppercase tracking-[0.1em] ${trustClass}`}
+                  >
+                    {trustLabel}
+                  </span>
                 </div>
 
                 {/* Line 2: Hostname + right-aligned tabular-nums telemetry */}
                 <div className="mt-1 flex items-center justify-between gap-2 pl-3.5">
                   <span
                     title={peer.description}
-                    className="min-w-0 truncate font-mono text-[10.5px] text-[#8B95A5]"
+                    className="min-w-0 truncate font-mono text-[10px] text-[#8B95A5]"
                   >
                     {isCompanion ? "Local companion" : extractHostname(peer.baseUrl)}
                   </span>
@@ -237,7 +260,7 @@ export function PeerSidebar({
         />
       </div>
 
-      {/* Hairline CI Proof Footer */}
+      {/* Hairline CI Proof Footer with explicit scope */}
       <div className="shrink-0 border-t border-white/[0.06] px-3.5 py-2.5">
         <a
           href={LIVE_CI_ACTIONS_URL}
@@ -247,7 +270,7 @@ export function PeerSidebar({
         >
           <span className="inline-flex items-center gap-1.5">
             <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" strokeWidth={1.5} />
-            <span className="tabular-nums">Verified 27/27 · Live CI</span>
+            <span className="tabular-nums">27 Official CI · Verified</span>
           </span>
           <ExternalLink className="h-3 w-3 shrink-0 text-[#8B95A5]" strokeWidth={1.5} />
         </a>
