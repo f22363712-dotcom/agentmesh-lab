@@ -16,7 +16,7 @@ import {
   type OnEdgesChange,
   type OnNodesChange,
 } from "@xyflow/react";
-import { Check, FlaskConical, Link2, RotateCcw } from "lucide-react";
+import { Check, FlaskConical, Link2, RotateCcw, SlidersHorizontal } from "lucide-react";
 import {
   CANVAS_PRESETS,
   formatMs,
@@ -76,7 +76,9 @@ function LabeledMeshEdge({
     });
   }
 
-  const tooltip = data?.fullFields ?? (typeof label === "string" ? label : undefined);
+  const tooltip = data?.fullFields
+    ? `${data.fullFields} — Click to edit allowlist & test payload`
+    : "Click to edit sly_data allowlist & test payload";
   const edgeState = data?.edgeState ?? "idle";
 
   return (
@@ -84,25 +86,35 @@ function LabeledMeshEdge({
       <BaseEdge id={id} path={edgePath} style={style} markerEnd={markerEnd} />
       {label && (
         <EdgeLabelRenderer>
-          <div
+          <button
+            type="button"
             title={tooltip}
+            aria-label={`Edit contract for ${typeof label === "string" ? label : id}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              data?.onEditEdge?.(id);
+            }}
             style={{
               position: "absolute",
               transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
               pointerEvents: "all",
             }}
-            className={`nodrag nopan rounded-full border px-2.5 py-0.5 font-mono text-[10px] leading-tight shadow-[0_6px_16px_-4px_rgba(0,0,0,0.7)] backdrop-blur-sm whitespace-nowrap transition-colors ${
+            className={`nodrag nopan group inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-mono text-[10px] leading-tight shadow-[0_6px_16px_-4px_rgba(0,0,0,0.7)] backdrop-blur-sm whitespace-nowrap transition-colors hover:border-emerald-400/55 hover:text-emerald-200 ${
               edgeState === "consent"
                 ? "border-amber-400/45 bg-[#1B1408]/95 text-amber-200"
                 : edgeState === "running"
                   ? "border-emerald-400/45 bg-[#071A14]/95 text-emerald-200"
                   : edgeState === "blocked" || edgeState === "skipped"
                     ? "border-white/10 bg-[#0D1017]/85 text-slate-500"
-                    : "border-white/10 bg-[#0E121B]/95 text-slate-300"
+                    : "border-white/12 bg-[#0E121B]/95 text-slate-300"
             }`}
           >
-            {label}
-          </div>
+            <span>{label}</span>
+            <SlidersHorizontal
+              className="h-2.5 w-2.5 shrink-0 opacity-60 transition-opacity group-hover:opacity-100"
+              strokeWidth={1.8}
+            />
+          </button>
         </EdgeLabelRenderer>
       )}
     </>
@@ -152,6 +164,7 @@ interface MeshCanvasProps {
   onEdgesChange: OnEdgesChange<MeshFlowEdge>;
   onConnect: OnConnect;
   onSelectNode: (nodeId: string | null) => void;
+  onEditEdge?: (edgeId: string) => void;
   highlightedNodeId?: string | null;
   onResetLayout: () => void;
   onRunCanaryTest?: () => void;
@@ -173,6 +186,7 @@ export function MeshCanvas({
   onEdgesChange,
   onConnect,
   onSelectNode,
+  onEditEdge,
   highlightedNodeId,
   onResetLayout,
   onRunCanaryTest,
@@ -223,7 +237,7 @@ export function MeshCanvas({
     return {
       ...edge,
       type: edge.type ?? "labeledMesh",
-      data: { ...edge.data, edgeState },
+      data: { ...edge.data, edgeState, onEditEdge },
       className:
         edgeState === "consent"
           ? "agentmesh-edge-consent"
@@ -380,6 +394,7 @@ export function MeshCanvas({
           onEdgesChange={onEdgesChange}
           onConnect={onConnect}
           onNodeClick={(_, node) => onSelectNode(node.id)}
+          onEdgeDoubleClick={(_, edge) => onEditEdge?.(edge.id)}
           onPaneClick={() => onSelectNode(null)}
           fitView
           fitViewOptions={{

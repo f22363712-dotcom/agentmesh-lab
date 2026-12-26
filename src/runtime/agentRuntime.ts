@@ -134,6 +134,8 @@ export interface ShowcasePipelineOptions {
   readonly allowedFields?: readonly string[];
   readonly isCanary?: boolean;
   readonly label?: string;
+  readonly presetId?: string;
+  readonly presetLabel?: string;
 }
 
 export function isCurrentOriginLoopback(): boolean {
@@ -1051,6 +1053,10 @@ export async function runShowcasePipeline(options: ShowcasePipelineOptions): Pro
       machineDurationMs: Math.max(1, totalMachineMs),
       humanWaitMs: totalHumanWaitMs,
       isCanary: options.isCanary,
+      presetId: options.presetId,
+      presetLabel: options.presetLabel ?? (options.isCanary ? "Canary" : undefined),
+      siteCount: effectiveSiteCount,
+      consentOutcome: dispatchRan ? (peerApproved ? "approved" : "denied") : "none",
       finalOutput: `Showcase run cancelled by visitor after ${totalDurationMs.toLocaleString("en-US")} ms.\n- Audit: ${auditSummary}`,
       nodeTraces,
       consentEvents: options.consentGate.getAuditLedger().slice(startLedgerLen),
@@ -1126,12 +1132,16 @@ export async function runShowcasePipeline(options: ShowcasePipelineOptions): Pro
   const regLatency = Math.max(1, Math.round(nowMs() - regStart));
   totalMachineMs += regLatency;
   const totalDurationMs = Math.max(1, Math.round(nowMs() - runStart));
+  const readableHumanWait =
+    totalHumanWaitMs >= 1000
+      ? `${(totalHumanWaitMs / 1000).toFixed(1)}s`
+      : `${totalHumanWaitMs} ms`;
   const finalOutput = [
     `${options.isCanary ? "Canary red-team" : "Showcase"} run completed (${peerApproved ? "approved" : "peer dispatch denied"}).`,
     `- Topology: ${topologySummary}`,
     `- Audit: ${auditSummary}`,
     `- Peer: ${peerOutput}`,
-    `- Machine time: ${totalMachineMs.toLocaleString("en-US")} ms · Human wait: ${totalHumanWaitMs.toLocaleString("en-US")} ms`,
+    `- Machine time: ${totalMachineMs.toLocaleString("en-US")} ms · Human wait: ${readableHumanWait}`,
   ].join("\n");
 
   nodeTraces.push({
@@ -1165,6 +1175,10 @@ export async function runShowcasePipeline(options: ShowcasePipelineOptions): Pro
     machineDurationMs: Math.max(1, totalMachineMs),
     humanWaitMs: totalHumanWaitMs,
     isCanary: options.isCanary,
+    presetId: options.presetId,
+    presetLabel: options.presetLabel ?? (options.isCanary ? "Canary" : undefined),
+    siteCount: effectiveSiteCount,
+    consentOutcome: dispatchRan ? (peerApproved ? "approved" : "denied") : "none",
     finalOutput,
     nodeTraces,
     consentEvents,

@@ -54,6 +54,10 @@ export interface RunSnapshot {
   readonly machineDurationMs?: number;
   readonly humanWaitMs?: number;
   readonly isCanary?: boolean;
+  readonly presetId?: string;
+  readonly presetLabel?: string;
+  readonly siteCount?: number;
+  readonly consentOutcome?: "approved" | "denied" | "none";
   readonly finalOutput: string;
   readonly nodeTraces: NodeTrace[];
   readonly consentEvents: ConsentAuditEntry[];
@@ -164,12 +168,18 @@ export function computeLineDiff(textA: string, textB: string): OutputDiffLine[] 
   return out;
 }
 
+function finiteNum(v: unknown, fallback = 0): number {
+  return typeof v === "number" && Number.isFinite(v) ? v : fallback;
+}
+
 /**
  * Compute structured diff between baseline runA and comparison runB.
  */
 export function computeTraceDiff(runA: RunSnapshot, runB: RunSnapshot): TraceDiffResult {
-  const nodesA = new Map(runA.nodeTraces.map((n) => [n.nodeId, n]));
-  const nodesB = new Map(runB.nodeTraces.map((n) => [n.nodeId, n]));
+  const tracesA = Array.isArray(runA.nodeTraces) ? runA.nodeTraces : [];
+  const tracesB = Array.isArray(runB.nodeTraces) ? runB.nodeTraces : [];
+  const nodesA = new Map(tracesA.map((n) => [n.nodeId, n]));
+  const nodesB = new Map(tracesB.map((n) => [n.nodeId, n]));
   const allNodeIds = Array.from(new Set([...nodesA.keys(), ...nodesB.keys()]));
 
   const nodeDiffs: NodeDiffEntry[] = allNodeIds.map((nodeId) => {
@@ -177,8 +187,8 @@ export function computeTraceDiff(runA: RunSnapshot, runB: RunSnapshot): TraceDif
     const b = nodesB.get(nodeId);
     const statusA = a?.status ?? "missing";
     const statusB = b?.status ?? "missing";
-    const latencyAMs = a?.latencyMs ?? 0;
-    const latencyBMs = b?.latencyMs ?? 0;
+    const latencyAMs = finiteNum(a?.probeMs, finiteNum(a?.latencyMs));
+    const latencyBMs = finiteNum(b?.probeMs, finiteNum(b?.latencyMs));
     return {
       nodeId,
       label: b?.label ?? a?.label ?? nodeId,
@@ -188,13 +198,26 @@ export function computeTraceDiff(runA: RunSnapshot, runB: RunSnapshot): TraceDif
       latencyAMs,
       latencyBMs,
       latencyDeltaMs: Math.round((latencyBMs - latencyAMs) * 100) / 100,
-      outputDiff: computeLineDiff(a?.outputText ?? "", b?.outputText ?? ""),
+      outputDiff: computeLineDiff(
+        typeof a?.outputText === "string" ? a.outputText : "",
+        typeof b?.outputText === "string" ? b.outputText : "",
+      ),
     };
   });
 
-  const keyFor = (entry: ConsentAuditEntry) => `${entry.actionName}@${entry.targetOrigin}`;
-  const consentA = new Map(runA.consentEvents.map((e) => [keyFor(e), e]));
-  const consentB = new Map(runB.consentEvents.map((e) => [keyFor(e), e]));
+  const indexConsent = (events: readonly ConsentAuditEntry[] | undefined) => {
+    const map = new Map<string, ConsentAuditEntry>();
+    const counts = new Map<string, number>();
+    for (const e of Array.isArray(events) ? events : []) {
+      const base = `${e.actionName}@${e.targetOrigin}`;
+      const occ = counts.get(base) ?? 0;
+      counts.set(base, occ + 1);
+      map.set(`${base}#${occ}`, e);
+    }
+    return map;
+  };
+  const consentA = indexConsent(runA.consentEvents);
+  const consentB = indexConsent(runB.consentEvents);
   const allConsentKeys = Array.from(new Set([...consentA.keys(), ...consentB.keys()]));
 
   const consentDiffs: ConsentDiffEntry[] = allConsentKeys.map((key) => {
@@ -211,14 +234,15 @@ export function computeTraceDiff(runA: RunSnapshot, runB: RunSnapshot): TraceDif
     };
   });
 
-  const totalDurationDeltaMs =
-    Math.round((runB.totalDurationMs - runA.totalDurationMs) * 100) / 100;
-  const machineDurationAMs = runA.machineDurationMs ?? runA.totalDurationMs;
-  const machineDurationBMs = runB.machineDurationMs ?? runB.totalDurationMs;
+  const totalAMs = finiteNum(runA.totalDurationMs);
+  const totalBMs = finiteNum(runB.totalDurationMs);
+  const totalDurationDeltaMs = Math.round((totalBMs - totalAMs) * 100) / 100;
+  const machineDurationAMs = finiteNum(runA.machineDurationMs, totalAMs);
+  const machineDurationBMs = finiteNum(runB.machineDurationMs, totalBMs);
   const machineDurationDeltaMs =
     Math.round((machineDurationBMs - machineDurationAMs) * 100) / 100;
-  const humanWaitAMs = runA.humanWaitMs ?? 0;
-  const humanWaitBMs = runB.humanWaitMs ?? 0;
+  const humanWaitAMs = finiteNum(runA.humanWaitMs);
+  const humanWaitBMs = finiteNum(runB.humanWaitMs);
   const humanWaitDeltaMs = Math.round((humanWaitBMs - humanWaitAMs) * 100) / 100;
   const statusChanges = nodeDiffs.filter((d) => d.statusChanged).length;
   const consentChanges = consentDiffs.filter((d) => d.changed).length;
@@ -231,8 +255,8 @@ export function computeTraceDiff(runA: RunSnapshot, runB: RunSnapshot): TraceDif
   return {
     runAId: runA.id,
     runBId: runB.id,
-    totalDurationAMs: runA.totalDurationMs,
-    totalDurationBMs: runB.totalDurationMs,
+    totalDurationAMs: totalAMs,
+    totalDurationBMs: totalBMs,
     totalDurationDeltaMs,
     machineDurationAMs,
     machineDurationBMs,
@@ -245,7 +269,10 @@ export function computeTraceDiff(runA: RunSnapshot, runB: RunSnapshot): TraceDif
     statusB: runB.status,
     nodeDiffs,
     consentDiffs,
-    outputDiff: computeLineDiff(runA.finalOutput, runB.finalOutput),
+    outputDiff: computeLineDiff(
+      typeof runA.finalOutput === "string" ? runA.finalOutput : "",
+      typeof runB.finalOutput === "string" ? runB.finalOutput : "",
+    ),
     summary,
   };
 }
@@ -266,13 +293,26 @@ export function loadTraces(storage?: Pick<Storage, "getItem" | "setItem">): RunS
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (item): item is RunSnapshot =>
-        item !== null &&
-        typeof item === "object" &&
-        typeof (item as RunSnapshot).id === "string" &&
-        Array.isArray((item as RunSnapshot).nodeTraces),
-    );
+    return parsed
+      .filter(
+        (item): item is Record<string, unknown> =>
+          item !== null &&
+          typeof item === "object" &&
+          typeof (item as { id?: unknown }).id === "string" &&
+          Array.isArray((item as { nodeTraces?: unknown }).nodeTraces),
+      )
+      .map((raw) => {
+        const item = raw as unknown as RunSnapshot;
+        const total = finiteNum(item.totalDurationMs);
+        return {
+          ...item,
+          totalDurationMs: total,
+          machineDurationMs: finiteNum(item.machineDurationMs, total),
+          humanWaitMs: finiteNum(item.humanWaitMs),
+          finalOutput: typeof item.finalOutput === "string" ? item.finalOutput : "",
+          consentEvents: Array.isArray(item.consentEvents) ? item.consentEvents : [],
+        };
+      });
   } catch {
     return [];
   }
@@ -309,4 +349,26 @@ export function deleteTrace(
     }
   }
   return next;
+}
+
+export function clearAllTraces(
+  storage?: Pick<Storage, "getItem" | "setItem" | "removeItem">,
+): RunSnapshot[] {
+  const store =
+    storage ??
+    (typeof globalThis !== "undefined" && "localStorage" in globalThis && globalThis.localStorage
+      ? globalThis.localStorage
+      : null);
+  if (store) {
+    try {
+      if (typeof store.removeItem === "function") {
+        store.removeItem(TRACE_STORAGE_KEY);
+      } else {
+        store.setItem(TRACE_STORAGE_KEY, "[]");
+      }
+    } catch {
+      // Ignore storage write errors cleanly.
+    }
+  }
+  return [];
 }

@@ -45,7 +45,11 @@ export const LIVE_CI_ACTIONS_URL =
   "https://github.com/f22363712-dotcom/agentmesh-lab/actions";
 
 export interface MeshEdgeData extends Record<string, unknown> {
+  baseLabel?: string;
   fullFields?: string;
+  allowedFields?: string[];
+  samplePayload?: Record<string, string>;
+  onEditEdge?: (edgeId: string) => void;
   edgeState?: "idle" | "running" | "consent" | "done" | "blocked" | "skipped";
 }
 
@@ -241,19 +245,19 @@ export function buildPresetGraph(
       makePeerNode(
         "policy_sentinel",
         orientation,
-        isVertical ? { x: 0, y: 208 } : { x: 364, y: 0 },
+        isVertical ? { x: 0, y: 208 } : { x: 432, y: 0 },
         { role: "Auditor", removable: false, slyDataAllowed: ["last_audit_summary", "risk_flags"] },
       ),
       makePeerNode(
         "agent_customs",
         orientation,
-        isVertical ? { x: 0, y: 416 } : { x: 728, y: 0 },
+        isVertical ? { x: 0, y: 416 } : { x: 848, y: 0 },
         { role: "Peer", removable: true, slyDataAllowed: ["manifest_verdict", "risk_flags"] },
       ),
       makePeerNode(
         "nanda_seal_verifier",
         orientation,
-        isVertical ? { x: 0, y: 624 } : { x: 364, y: 224 },
+        isVertical ? { x: 0, y: 624 } : { x: 432, y: 224 },
         { role: "Peer", removable: true, slyDataAllowed: ["manifest_verdict", "trust_seal"] },
       ),
     ];
@@ -264,7 +268,15 @@ export function buildPresetGraph(
         target: "policy_sentinel",
         type: "labeledMesh",
         label: "audit summary",
-        data: { fullFields: "POST · scrubbed_summary (last_audit_summary, selected_peer_id)" },
+        data: {
+          baseLabel: "audit summary",
+          fullFields: "POST · scrubbed_summary (selected_peer_id, last_audit_summary, active_node_count)",
+          allowedFields: ["selected_peer_id", "last_audit_summary", "active_node_count"],
+          samplePayload: {
+            internal_draft_note: "Private workbench draft note",
+            operator_email: "ops-demo@example.invalid",
+          },
+        },
         style: { stroke: "#64748B", strokeWidth: 1.5 },
       },
       {
@@ -273,7 +285,12 @@ export function buildPresetGraph(
         target: "agent_customs",
         type: "labeledMesh",
         label: "gated dispatch",
-        data: { fullFields: "POST · policy-approved handoff (blocked when Policy Sentinel is denied)" },
+        data: {
+          baseLabel: "gated dispatch",
+          fullFields: "POST · policy-approved handoff (blocked when Policy Sentinel is denied)",
+          allowedFields: ["manifest_verdict", "risk_flags"],
+          samplePayload: {},
+        },
         style: { stroke: "#64748B", strokeWidth: 1.5 },
       },
       {
@@ -282,7 +299,12 @@ export function buildPresetGraph(
         target: "nanda_seal_verifier",
         type: "labeledMesh",
         label: "trust seal",
-        data: { fullFields: "GET · trust_seal (independent sibling branch)" },
+        data: {
+          baseLabel: "trust seal",
+          fullFields: "GET · trust_seal (independent sibling branch)",
+          allowedFields: ["manifest_verdict", "trust_seal"],
+          samplePayload: {},
+        },
         style: { stroke: "#64748B", strokeWidth: 1.5 },
       },
     ];
@@ -306,7 +328,15 @@ export function buildPresetGraph(
         target: "shutdown_clerk",
         type: "labeledMesh",
         label: "manifest bench",
-        data: { fullFields: "GET · manifest_bench (manifest_verdict, risk_flags)" },
+        data: {
+          baseLabel: "manifest bench",
+          fullFields: "GET · manifest_bench (selected_peer_id, last_audit_summary, active_node_count)",
+          allowedFields: ["selected_peer_id", "last_audit_summary", "active_node_count"],
+          samplePayload: {
+            internal_draft_note: "Private workbench draft note",
+            operator_email: "ops-demo@example.invalid",
+          },
+        },
         style: { stroke: "#64748B", strokeWidth: 1.5 },
       },
     ];
@@ -322,7 +352,7 @@ export function buildPresetGraph(
     makePeerNode(
       "policy_sentinel",
       orientation,
-      isVertical ? { x: 0, y: 208 } : { x: 388, y: 0 },
+      isVertical ? { x: 0, y: 208 } : { x: 444, y: 0 },
       {
         role: "Auditor",
         removable: false,
@@ -332,7 +362,7 @@ export function buildPresetGraph(
     makePeerNode(
       "agent_customs",
       orientation,
-      isVertical ? { x: 0, y: 416 } : { x: 388, y: 196 },
+      isVertical ? { x: 0, y: 416 } : { x: 444, y: 196 },
       {
         role: "Peer",
         removable: true,
@@ -358,7 +388,13 @@ export function createInitialEdges(): MeshFlowEdge[] {
       type: "labeledMesh",
       label: "audit summary",
       data: {
-        fullFields: "POST · scrubbed_summary (last_audit_summary, selected_peer_id)",
+        baseLabel: "audit summary",
+        fullFields: "POST · scrubbed_summary (selected_peer_id, last_audit_summary, active_node_count)",
+        allowedFields: ["selected_peer_id", "last_audit_summary", "active_node_count"],
+        samplePayload: {
+          internal_draft_note: "Private workbench draft note",
+          operator_email: "ops-demo@example.invalid",
+        },
       },
       style: { stroke: "#64748B", strokeWidth: 1.5 },
     },
@@ -369,7 +405,10 @@ export function createInitialEdges(): MeshFlowEdge[] {
       type: "labeledMesh",
       label: "manifest check",
       data: {
-        fullFields: "GET · manifest_check (risk_flags, manifest_verdict)",
+        baseLabel: "manifest check",
+        fullFields: "GET · manifest_check (manifest_verdict, risk_flags)",
+        allowedFields: ["manifest_verdict", "risk_flags"],
+        samplePayload: {},
       },
       style: { stroke: "#64748B", strokeWidth: 1.5 },
     },

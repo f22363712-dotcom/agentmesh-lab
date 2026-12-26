@@ -26,6 +26,7 @@ export interface CanvasEdgeSpec {
   readonly id?: string;
   readonly source: string;
   readonly target: string;
+  readonly allowedFields?: readonly string[];
 }
 
 export interface BundleCompileOptions {
@@ -84,6 +85,9 @@ export function compileCanvasBundle(
   options: BundleCompileOptions = {},
 ): CompiledBundle {
   const brand = maskSecretsInText(options.brand?.trim() || "AgentMesh Exported Network");
+  const safeCommentBrand = brand.replace(/\*\//g, "*\\/").replace(/[\r\n]+/g, " ");
+  const escHtml = (s: string) =>
+    s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   const slug = sanitizeSlug(options.networkName || "agentmesh_export");
   const description = maskSecretsInText(
     options.description?.trim() || `Multi-agent network exported from AgentMesh Lab (${brand}).`,
@@ -114,11 +118,21 @@ export function compileCanvasBundle(
   const frontAgent = effectiveAgents.find((n) => n.role === "front_man") ?? effectiveAgents[0];
   const frontManId = sanitizeId(frontAgent.id);
 
-  // Build adjacency map from canvas edges
+  // Build adjacency map and explicit outgoing allowlist union from canvas edges
   const outgoing = new Map<string, Set<string>>();
+  const edgeAllowBySource = new Map<string, string[]>();
   for (const edge of edges) {
     if (!outgoing.has(edge.source)) outgoing.set(edge.source, new Set());
     outgoing.get(edge.source)!.add(edge.target);
+    if (Array.isArray(edge.allowedFields)) {
+      const existing = edgeAllowBySource.get(edge.source) ?? [];
+      for (const f of edge.allowedFields) {
+        if (typeof f === "string" && f.trim().length > 0 && !f.includes("*") && !existing.includes(f.trim())) {
+          existing.push(f.trim());
+        }
+      }
+      edgeAllowBySource.set(edge.source, existing);
+    }
   }
 
   // Ensure every specialist agent is reachable from front_man if disconnected
@@ -138,7 +152,10 @@ export function compileCanvasBundle(
     if (peer.peerUrl) {
       const origin = originOfSafe(peer.peerUrl);
       if (origin) allowedOrigins.add(origin);
-      const cleanPeerUrl = peer.peerUrl.replace(/\/+$/, "").replace(/\.(json|hocon)$/i, "");
+      const cleanPeerUrl = peer.peerUrl
+        .replace(/\/+$/, "")
+        .replace(/\/agent-manifest\.(json|hocon)$/i, "")
+        .replace(/\.(json|hocon)$/i, "");
       if (/^https:\/\//i.test(cleanPeerUrl)) {
         linkBindings[linkName] = cleanPeerUrl.endsWith(`/${linkName}`)
           ? cleanPeerUrl
@@ -187,9 +204,19 @@ export function compileCanvasBundle(
       }
     }
 
-    const cleanSly = (agent.slyDataAllowed ?? ["task_context"]).filter(
-      (f) => typeof f === "string" && f.trim().length > 0 && f.trim() !== "*",
+    const hasExplicitEdgePolicy = edgeAllowBySource.has(agent.id);
+    const mergedRaw = hasExplicitEdgePolicy
+      ? edgeAllowBySource.get(agent.id)!
+      : (agent.slyDataAllowed ?? ["task_context"]);
+    const cleanSly = mergedRaw.filter(
+      (f) => typeof f === "string" && f.trim().length > 0 && !f.includes("*"),
     );
+    const effectiveSly =
+      hasExplicitEdgePolicy || agent.slyDataAllowed !== undefined
+        ? cleanSly
+        : cleanSly.length > 0
+          ? cleanSly
+          : ["task_context"];
 
     const entry: Record<string, unknown> = {
       name: safeId,
@@ -212,7 +239,7 @@ export function compileCanvasBundle(
       ),
       allow: {
         to_downstream: {
-          sly_data: cleanSly.length > 0 ? cleanSly : ["task_context"],
+          sly_data: effectiveSly,
         },
       },
       tools: [...refs],
@@ -319,7 +346,7 @@ export function compileCanvasBundle(
 
   const siteActionsDefsJson = JSON.stringify(actionDefs, null, 2);
   const siteActionsJs = `/**
- * ${brand} — Generated Open Agentic Web site actions module.
+ * ${safeCommentBrand} — Generated Open Agentic Web site actions module.
  * Self-contained ESM module matching agent-manifest.json ("actions.module": "./site-actions.js").
  */
 export const SITE_ACTIONS_VERSION = 1;
@@ -355,7 +382,7 @@ export function registerActions(registry) {
 
   const allowedOriginsJson = JSON.stringify([...allowedOrigins]);
   const bridgeActionsJs = `/**
- * ${brand} — Read-only cross-origin Action Bridge.
+ * ${safeCommentBrand} — Read-only cross-origin Action Bridge.
  */
 import { ACTION_DEFINITIONS, executeAction } from "../site-actions.js";
 
@@ -368,7 +395,7 @@ function isOriginAllowed(origin) {
   if (!origin || origin === "null") return false;
   if (typeof window !== "undefined" && origin === window.location.origin) return true;
   if (ALLOWED_CALLER_ORIGINS.includes(origin)) return true;
-  if (/^https?:\\/\\/(localhost|127\\.0\\.0\\.1|\\[::1\\])(:\\d+)?$/i.test(origin)) return true;
+  if (ALLOWED_CALLER_ORIGINS.length > 0 && /^https?:\\/\\/(localhost|127\\.0\\.0\\.1|\\[::1\\])(:\\d+)?$/i.test(origin)) return true;
   return false;
 }
 
@@ -432,14 +459,13 @@ export async function serveBridge() {
   });
 
   if (window.parent && window.parent !== window) {
-    const parentTarget = window.location.origin || "*";
     window.parent.postMessage(
       {
         protocol: BRIDGE_PROTOCOL,
         type: "ready",
         actions: [...sharedNames],
       },
-      parentTarget === "null" ? "*" : parentTarget,
+      "*",
     );
   }
 }
@@ -450,7 +476,7 @@ export async function serveBridge() {
   <head>
     <meta charset="utf-8" />
     <meta name="robots" content="noindex" />
-    <title>${brand.replace(/</g, "&lt;")} — Action Bridge</title>
+    <title>${escHtml(brand)} — Action Bridge</title>
   </head>
   <body>
     <script type="module">
@@ -485,13 +511,13 @@ Serve this folder over HTTPS with \`Access-Control-Allow-Origin: *\` (e.g., GitH
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>${brand.replace(/</g, "&lt;")}</title>
+    <title>${escHtml(brand)}</title>
     <link rel="agent-manifest" href="./agent-manifest.json" />
   </head>
   <body>
     <main>
-      <h1>${brand.replace(/</g, "&lt;")}</h1>
-      <p>${description.replace(/</g, "&lt;")}</p>
+      <h1>${escHtml(brand)}</h1>
+      <p>${escHtml(description)}</p>
       <ul>
         <li><a href="./agent-manifest.json">agent-manifest.json</a></li>
         <li><a href="./${slug}.network.json">${slug}.network.json</a></li>

@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  clearAllTraces,
   computeLineDiff,
   computeTraceDiff,
   deleteTrace,
   loadTraces,
+  MAX_STORED_TRACES,
   saveTrace,
   TRACE_STORAGE_KEY,
   type RunSnapshot,
@@ -169,5 +171,74 @@ describe("traceDiff", () => {
 
     const afterDelete = deleteTrace("run-29", storage);
     expect(afterDelete.some((t) => t.id === "run-29")).toBe(false);
+    expect(MAX_STORED_TRACES).toBe(25);
+
+    const afterClear = clearAllTraces(storage);
+    expect(afterClear).toEqual([]);
+    expect(loadTraces(storage)).toEqual([]);
+  });
+
+  it("normalizes legacy V1 snapshots lacking consentEvents, finalOutput, or machineDurationMs", () => {
+    const storage = makeMemoryStorage();
+    storage.setItem(
+      TRACE_STORAGE_KEY,
+      JSON.stringify([
+        {
+          id: "legacy-v1",
+          label: "Legacy",
+          mode: "showcase",
+          status: "completed",
+          startedAt: "2026-12-25T00:00:00.000Z",
+          endedAt: "2026-12-25T00:00:01.000Z",
+          totalDurationMs: 1200,
+          nodeTraces: [
+            {
+              nodeId: "policy_sentinel",
+              label: "Policy Sentinel",
+              status: "done",
+              startedAt: "2026-12-25T00:00:00.000Z",
+              latencyMs: 9000,
+              probeMs: 320,
+              outputText: "ok",
+              toolCalls: [],
+            },
+          ],
+        },
+      ]),
+    );
+    const loaded = loadTraces(storage);
+    expect(loaded).toHaveLength(1);
+    expect(loaded[0].consentEvents).toEqual([]);
+    expect(loaded[0].finalOutput).toBe("");
+    expect(loaded[0].machineDurationMs).toBe(1200);
+
+    const diff = computeTraceDiff(loaded[0], loaded[0]);
+    // Per-node diff uses probeMs (320ms), NOT latencyMs (9000ms including human wait)
+    expect(diff.nodeDiffs[0].latencyAMs).toBe(320);
+  });
+
+  it("preserves preset metadata and consentOutcome while staying backward-compatible with legacy snapshots", () => {
+    const storage = makeMemoryStorage();
+    const rich = makeSnapshot({
+      id: "run-rich",
+      presetId: "ecosystem",
+      presetLabel: "Ecosystem",
+      siteCount: 4,
+      consentOutcome: "denied",
+    });
+    const legacy = makeSnapshot({ id: "run-legacy" });
+    saveTrace(legacy, storage);
+    saveTrace(rich, storage);
+
+    const loaded = loadTraces(storage);
+    expect(loaded[0]).toMatchObject({
+      id: "run-rich",
+      presetId: "ecosystem",
+      presetLabel: "Ecosystem",
+      siteCount: 4,
+      consentOutcome: "denied",
+    });
+    expect(loaded[1].presetLabel).toBeUndefined();
+    expect(loaded[1].consentOutcome).toBeUndefined();
   });
 });

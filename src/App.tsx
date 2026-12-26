@@ -10,6 +10,7 @@ import { GitCompare, MessageSquare, Network, ScanSearch, Users } from "lucide-re
 import { AuditLatencyTab } from "./components/AuditLatencyTab";
 import { ChatConsentTab } from "./components/ChatConsentTab";
 import { ConsentModal } from "./components/ConsentModal";
+import { EdgeContractModal } from "./components/EdgeContractModal";
 import { ExportBundleModal } from "./components/ExportBundleModal";
 import { HeaderBar } from "./components/HeaderBar";
 import { MeshCanvas } from "./components/MeshCanvas";
@@ -19,6 +20,7 @@ import { compileCanvasBundle } from "./core/bundleExporter";
 import { ConsentGate, type ConsentRequest } from "./core/consentGate";
 import { auditSiteUrl, type AuditReport } from "./core/manifestAuditor";
 import {
+  clearAllTraces,
   deleteTrace as _unusedDeleteTrace,
   loadTraces,
   saveTrace,
@@ -42,6 +44,7 @@ import {
 import {
   buildPresetGraph,
   BYOK_STORAGE_KEY,
+  CANVAS_PRESETS,
   extractHostname,
   formatMs,
   getNodePositionForIndex,
@@ -60,6 +63,9 @@ import {
 } from "./types/workbench";
 
 void _unusedDeleteTrace;
+
+const EMPTY_ALLOWED_FIELDS: readonly string[] = [];
+const EMPTY_SAMPLE_PAYLOAD: Readonly<Record<string, string>> = {};
 
 function formatTime(): string {
   return new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
@@ -180,6 +186,7 @@ export function App() {
   const runAbortRef = useRef<AbortController | null>(null);
 
   const [exportOpen, setExportOpen] = useState(false);
+  const [editingEdgeId, setEditingEdgeId] = useState<string | null>(null);
 
   const activePreset = useMemo(
     () => PROVIDER_PRESETS.find((p) => p.id === providerId) ?? PROVIDER_PRESETS[0],
@@ -270,6 +277,7 @@ export function App() {
       options?: { switchTab?: boolean; addIfCustom?: boolean },
     ): Promise<AuditReport | null> => {
       const seq = ++auditSeqRef.current;
+      auditAbortRef.current?.abort();
       const controller = new AbortController();
       auditAbortRef.current = controller;
 
@@ -313,6 +321,10 @@ export function App() {
               `${report.checks[0].evidence} Use a public HTTPS manifest URL or switch to the local Policy Sentinel peer.`,
             );
           }
+          return report;
+        }
+
+        if (!isCurrent || controller.signal.aborted) {
           return report;
         }
 
@@ -410,7 +422,12 @@ export function App() {
                     target: customId,
                     type: "labeledMesh",
                     label: "manifest verdict",
-                    data: { fullFields: "sly_data allowlist: manifest_verdict, risk_flags" },
+                    data: {
+                      baseLabel: "manifest verdict",
+                      fullFields: "sly_data allowlist: manifest_verdict, risk_flags",
+                      allowedFields: ["manifest_verdict", "risk_flags"],
+                      samplePayload: {},
+                    },
                     style: { stroke: "#64748B", strokeWidth: 1.5 },
                   },
                 ],
@@ -481,7 +498,12 @@ export function App() {
             target: peer.id,
             type: "labeledMesh",
             label: "peer check",
-            data: { fullFields: "sly_data allowlist: selected_peer_id, risk_flags" },
+            data: {
+              baseLabel: "peer check",
+              fullFields: "sly_data allowlist: last_audit_summary, risk_flags",
+              allowedFields: ["last_audit_summary", "risk_flags"],
+              samplePayload: {},
+            },
             style: { stroke: "#64748B", strokeWidth: 1.5 },
           },
         ];
@@ -578,7 +600,12 @@ export function App() {
             ...connection,
             type: "labeledMesh",
             label: "context",
-            data: { fullFields: "scrubbed_context (sly_data allowlist)" },
+            data: {
+              baseLabel: "context",
+              fullFields: "scrubbed_context (selected_peer_id, last_audit_summary)",
+              allowedFields: ["selected_peer_id", "last_audit_summary"],
+              samplePayload: {},
+            },
             style: { stroke: "#64748B", strokeWidth: 1.5 },
           },
           eds,
@@ -587,6 +614,68 @@ export function App() {
     },
     [setEdges],
   );
+
+  const handleEditEdge = useCallback((edgeId: string) => {
+    setEditingEdgeId(edgeId);
+  }, []);
+
+  const lastEditedEdgeIdRef = useRef<string | null>(null);
+
+  const handleSaveEdgeContract = useCallback(
+    (edgeId: string, allowedFields: string[], samplePayload: Record<string, string>) => {
+      const targetEdge = edges.find((e) => e.id === edgeId);
+      const sourceNodeId = targetEdge?.source ?? null;
+      lastEditedEdgeIdRef.current = edgeId;
+      const cleanAllow = allowedFields.filter((f) => f.trim() && !f.includes("*"));
+      setEdges((prev) =>
+        prev.map((edge) => {
+          if (edge.id !== edgeId) return edge;
+          const baseLabel =
+            edge.data?.baseLabel ??
+            (typeof edge.label === "string"
+              ? edge.label.replace(/\s*·\s*\d+\s*fields?$/i, "").replace(/\s*·\s*\d+f$/i, "").trim()
+              : "context");
+          const fieldSummary =
+            cleanAllow.length > 0 ? cleanAllow.join(", ") : "none (deny-by-default)";
+          return {
+            ...edge,
+            label: `${baseLabel} · ${cleanAllow.length} ${cleanAllow.length === 1 ? "field" : "fields"}`,
+            data: {
+              ...edge.data,
+              baseLabel,
+              allowedFields: [...cleanAllow],
+              samplePayload: { ...samplePayload },
+              fullFields: `sly_data allowlist: ${fieldSummary}`,
+            },
+          };
+        }),
+      );
+      if (sourceNodeId) {
+        setNodes((prev) =>
+          prev.map((n) =>
+            n.id === sourceNodeId && n.data.kind === "agent"
+              ? {
+                  ...n,
+                  data: {
+                    ...n.data,
+                    slyDataAllowed: [...cleanAllow],
+                  },
+                }
+              : n,
+          ),
+        );
+      }
+    },
+    [edges, setEdges, setNodes],
+  );
+
+  const handleClearTraces = useCallback(() => {
+    const empty = clearAllTraces();
+    setTraces(empty);
+    setRunAId("");
+    setRunBId("");
+    setLastRunDurationMs(null);
+  }, []);
 
   const applyPresetGraph = useCallback(
     (presetId: CanvasPresetId) => {
@@ -858,10 +947,17 @@ export function App() {
                     ? "peer"
                     : "specialist",
               description: n.data.description,
-              peerUrl: n.data.kind === "peer" ? resolveAbsoluteManifestUrl(n.data.manifestUrl) : undefined,
+              peerUrl:
+                n.data.kind === "peer"
+                  ? resolveAbsoluteManifestUrl(n.data.manifestUrl).replace(/agent-manifest\.json$/i, "")
+                  : undefined,
               slyDataAllowed: n.data.slyDataAllowed,
             })),
-            edges.map((e) => ({ source: e.source, target: e.target })),
+            edges.map((e) => ({
+              source: e.source,
+              target: e.target,
+              allowedFields: e.data?.allowedFields,
+            })),
             { networkName: typeof args.networkName === "string" ? args.networkName : "agentmesh_export" },
           );
           return {
@@ -912,12 +1008,45 @@ export function App() {
               registryPeer?.manifestUrl ??
               COMPANION_POLICY_SENTINEL.manifestUrl,
           );
+          const peerEdge = edges.find((e) => e.target === resolvedPeerId);
+          const edgeAllowlist = Array.isArray(peerEdge?.data?.allowedFields)
+            ? peerEdge.data.allowedFields
+            : ["selected_peer_id", "last_audit_summary"];
+          const isExternalTarget = resolvedPeerId !== COMPANION_POLICY_SENTINEL.id;
+
+          if (!canvasPeer && !registryPeer) {
+            return {
+              ok: false,
+              peerId: resolvedPeerId,
+              error: `Unknown peer "${resolvedPeerId}". Register or add it to the canvas first.`,
+            };
+          }
+
+          // Re-verify per-peer origin & edge allowlist dynamically so ConsentModal never spoofs origin
+          const gateCheck = await consentGateRef.current!.request({
+            actionName: "dispatch_peer_workflow",
+            targetOrigin: resolvedManifestUrl,
+            effect: "irreversible",
+            args: safeFields,
+            allowedFields: edgeAllowlist,
+            reason: isExternalTarget
+              ? `Confirm cross-site dispatch to ${canvasPeer?.data.label ?? registryPeer?.name ?? resolvedPeerId} against edge allowlist.`
+              : "Confirm scrubbed outbound fields for Policy Sentinel screening.",
+          });
+          if (gateCheck.decision !== "approved") {
+            return {
+              status: "cancelled",
+              peerId: resolvedPeerId,
+              targetUrl: resolvedManifestUrl,
+            };
+          }
+          const approvedFields = gateCheck.sanitizedArgs;
           const receiptId = `mesh-${Date.now().toString(36)}`;
 
-          if (resolvedPeerId === COMPANION_POLICY_SENTINEL.id) {
+          if (!isExternalTarget) {
             const sentinelRes = await invokePolicySentinelPeer({
-              payload: safeFields,
-              allowedFields: Object.keys(safeFields),
+              payload: approvedFields,
+              allowedFields: edgeAllowlist,
             });
             recordDispatch({ receiptId, peerId: resolvedPeerId, request: reqText });
             return {
@@ -931,14 +1060,6 @@ export function App() {
               flaggedFields: sentinelRes.flaggedFields,
               latencyMs: sentinelRes.latencyMs,
               dispatchedAt: new Date().toISOString(),
-            };
-          }
-
-          if (!canvasPeer && !registryPeer) {
-            return {
-              ok: false,
-              peerId: resolvedPeerId,
-              error: `Unknown peer "${resolvedPeerId}". Register or add it to the canvas first.`,
             };
           }
 
@@ -957,7 +1078,7 @@ export function App() {
             verdict: report.verdict,
             passCount: report.passCount,
             failCount: report.failCount,
-            forwardedFieldNames: Object.keys(safeFields),
+            forwardedFieldNames: Object.keys(approvedFields),
             latencyMs,
             dispatchedAt: new Date().toISOString(),
           };
@@ -1016,6 +1137,26 @@ export function App() {
       );
       const firstPeer = nodes.find((n) => n.id !== "mesh_orchestrator" && n.data.kind === "peer");
       const targetPeerId = firstPeer?.id ?? "policy_sentinel";
+      const editedEdge = lastEditedEdgeIdRef.current
+        ? edges.find((e) => e.id === lastEditedEdgeIdRef.current)
+        : undefined;
+      const dispatchPeerId = peerNodeIds.has("policy_sentinel")
+        ? "policy_sentinel"
+        : targetPeerId;
+      const activeEdge =
+        (editedEdge && peerNodeIds.has(editedEdge.target) ? editedEdge : undefined) ??
+        edges.find((e) => e.target === dispatchPeerId);
+      const edgeAllowed = activeEdge?.data?.allowedFields;
+      const edgePayload = activeEdge?.data?.samplePayload ?? {};
+      const baseCandidatePayload: Record<string, unknown> = {
+        selected_peer_id: targetPeerId,
+        last_audit_summary: `Canvas audit (${nodes.length} sites / ${edges.length} links)`,
+        active_node_count: nodes.length,
+        ...edgePayload,
+      };
+      const effectivePresetLabel = runOptions?.isCanary
+        ? "Canary"
+        : (CANVAS_PRESETS.find((p) => p.id === canvasPreset)?.shortLabel ?? "Mesh");
 
       try {
         const snapshot = await runShowcasePipeline({
@@ -1027,19 +1168,19 @@ export function App() {
           canvasEdges: canvasEdgeInputs,
           isCanary: runOptions?.isCanary,
           label: runOptions?.label,
-          candidatePayload: runOptions?.candidatePayload ?? {
-            selected_peer_id: targetPeerId,
-            last_audit_summary: `Canvas audit (${nodes.length} sites / ${edges.length} links)`,
-            active_node_count: nodes.length,
-            internal_draft_note: "Private workbench draft note",
-            operator_email: "ops-demo@example.invalid",
-          },
-          allowedFields: runOptions?.allowedFields ?? [
-            "selected_peer_id",
-            "last_audit_summary",
-            "active_node_count",
-            "operator_email",
-          ],
+          presetId: canvasPreset,
+          presetLabel: effectivePresetLabel,
+          candidatePayload: runOptions?.candidatePayload ?? baseCandidatePayload,
+          allowedFields:
+            runOptions?.allowedFields ??
+            (Array.isArray(edgeAllowed)
+              ? edgeAllowed
+              : [
+                  "selected_peer_id",
+                  "last_audit_summary",
+                  "active_node_count",
+                  "operator_email",
+                ]),
           onAuditReport: (peerUrl, report, totalMs, peerId) => {
             const matchedPeer =
               (peerId ? nodes.find((n) => n.id === peerId) : undefined) ??
@@ -1156,6 +1297,7 @@ export function App() {
     },
     [
       appendMessage,
+      canvasPreset,
       edges,
       handleUsePolicySentinel,
       isRunning,
@@ -1382,7 +1524,11 @@ export function App() {
             : undefined,
         slyDataAllowed: n.data.slyDataAllowed,
       })),
-      edges.map((e) => ({ source: e.source, target: e.target })),
+      edges.map((e) => ({
+        source: e.source,
+        target: e.target,
+        allowedFields: e.data?.allowedFields,
+      })),
       {
         brand: "AgentMesh Lab",
         networkName: "agentmesh_lab",
@@ -1394,6 +1540,16 @@ export function App() {
   }, [activePreset.baseUrl, edges, exportOpen, nodes]);
 
   const canvasNodeIds = useMemo(() => new Set(nodes.map((n) => n.id)), [nodes]);
+  const editingEdge = useMemo(
+    () => (editingEdgeId ? edges.find((e) => e.id === editingEdgeId) ?? null : null),
+    [edges, editingEdgeId],
+  );
+  const editingEdgeSourceLabel = editingEdge
+    ? (nodes.find((n) => n.id === editingEdge.source)?.data.label ?? editingEdge.source)
+    : "";
+  const editingEdgeTargetLabel = editingEdge
+    ? (nodes.find((n) => n.id === editingEdge.target)?.data.label ?? editingEdge.target)
+    : "";
 
   return (
     <div className="surface-grain flex h-full min-h-0 flex-col bg-[#06080C] text-[#F1F5F9]">
@@ -1423,6 +1579,7 @@ export function App() {
             canvasNodeIds={canvasNodeIds}
             probedStats={probedStats}
             probingId={probingId}
+            activeAuditPeerId={auditPeerId}
             probeError={probeError}
             isProbingUrl={isProbingUrl}
             presetKey={canvasPreset}
@@ -1452,13 +1609,14 @@ export function App() {
             onEdgesChange={onEdgesChange}
             onConnect={handleConnect}
             onSelectNode={setSelectedNodeId}
+            onEditEdge={handleEditEdge}
             highlightedNodeId={highlightedNodeId}
             onResetLayout={handleResetLayout}
             onRunCanaryTest={handleRunCanaryTest}
             isRunning={isRunning}
             lastRunDurationMs={lastRunPresetId === canvasPreset ? lastRunDurationMs : null}
             latestRunConsentCount={
-              lastRunPresetId === canvasPreset ? (traces[0]?.consentEvents.length ?? 0) : 0
+              lastRunPresetId === canvasPreset ? (traces[0]?.consentEvents?.length ?? 0) : 0
             }
             elapsedMs={elapsedMs}
             mode={mode}
@@ -1546,6 +1704,7 @@ export function App() {
                 onSelectRunA={setRunAId}
                 onSelectRunB={setRunBId}
                 onRunBaseline={handleRunPipeline}
+                onClearTraces={handleClearTraces}
                 onHighlightNode={setHighlightedNodeId}
                 canvasNodeIds={canvasNodeIds}
                 siteCount={nodes.length}
@@ -1611,6 +1770,18 @@ export function App() {
         open={exportOpen}
         bundle={compiledBundle}
         onClose={() => setExportOpen(false)}
+      />
+
+      {/* Cross-Site Edge Contract Editor Modal */}
+      <EdgeContractModal
+        open={Boolean(editingEdge)}
+        edgeId={editingEdge?.id ?? null}
+        sourceLabel={editingEdgeSourceLabel}
+        targetLabel={editingEdgeTargetLabel}
+        initialAllowedFields={editingEdge?.data?.allowedFields ?? EMPTY_ALLOWED_FIELDS}
+        initialSamplePayload={editingEdge?.data?.samplePayload ?? EMPTY_SAMPLE_PAYLOAD}
+        onClose={() => setEditingEdgeId(null)}
+        onSave={handleSaveEdgeContract}
       />
     </div>
   );

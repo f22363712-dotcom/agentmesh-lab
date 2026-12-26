@@ -162,6 +162,87 @@ describe("exportOfficialSpec round-trip (all 3 presets)", () => {
     });
   }
 
+  it("propagates custom edge allowedFields into exported network JSON and strips wildcards", () => {
+    const { nodes } = buildPresetGraph("trio", "horizontal");
+    const bundle = compileCanvasBundle(
+      nodes.map((n) => ({
+        id: n.id,
+        label: n.data.label,
+        kind: n.data.kind,
+        role:
+          n.data.role === "Orchestrator"
+            ? "front_man"
+            : n.data.kind === "peer"
+              ? "peer"
+              : "specialist",
+        description: n.data.description,
+        peerUrl:
+          n.data.kind === "peer" && /^https?:\/\//i.test(n.data.manifestUrl)
+            ? n.data.manifestUrl.replace(/agent-manifest\.json$/i, "")
+            : undefined,
+        slyDataAllowed: n.data.slyDataAllowed,
+      })),
+      [
+        {
+          source: "mesh_orchestrator",
+          target: "policy_sentinel",
+          allowedFields: ["custom_order_id", "risk_score", "*"],
+        },
+      ],
+      {
+        brand: "Custom Edge Test",
+        networkName: "custom_edge_test",
+        routerBaseUrl: "https://api.otari.ai/api/v1",
+        peerPolicyMode: "closed",
+      },
+    );
+
+    const network = JSON.parse(bundle.files["custom_edge_test.network.json"]) as {
+      tools: Array<{ name: string; allow?: { to_downstream?: { sly_data?: string[] } } }>;
+    };
+    const orch = network.tools.find((t) => t.name === "mesh_orchestrator");
+    expect(orch?.allow?.to_downstream?.sly_data).toEqual(["custom_order_id", "risk_score"]);
+    expect(bundle.selfAudit.failCount).toBe(0);
+  });
+
+  it("preserves explicit empty allowlist [] (deny-by-default) instead of failing open", () => {
+    const { nodes } = buildPresetGraph("trio", "horizontal");
+    const bundle = compileCanvasBundle(
+      nodes.map((n) => ({
+        id: n.id,
+        label: n.data.label,
+        kind: n.data.kind,
+        role:
+          n.data.role === "Orchestrator"
+            ? "front_man"
+            : n.data.kind === "peer"
+              ? "peer"
+              : "specialist",
+        description: n.data.description,
+        peerUrl:
+          n.data.kind === "peer" && /^https?:\/\//i.test(n.data.manifestUrl)
+            ? n.data.manifestUrl.replace(/agent-manifest\.json$/i, "")
+            : undefined,
+        slyDataAllowed: [],
+      })),
+      [{ source: "mesh_orchestrator", target: "policy_sentinel", allowedFields: [] }],
+      {
+        brand: "Deny Test */ alert(1)",
+        networkName: "deny_test",
+        routerBaseUrl: "https://api.otari.ai/api/v1",
+        peerPolicyMode: "closed",
+      },
+    );
+    const network = JSON.parse(bundle.files["deny_test.network.json"]) as {
+      tools: Array<{ name: string; allow?: { to_downstream?: { sly_data?: string[] } } }>;
+    };
+    const orch = network.tools.find((t) => t.name === "mesh_orchestrator");
+    expect(orch?.allow?.to_downstream?.sly_data).toEqual([]);
+    // Verify JS comment breakout and HTML escaping hardening
+    expect(bundle.files["site-actions.js"]).not.toContain("Test */ alert(1)");
+    expect(bundle.files["bridge/bridge-actions.js"]).toContain('postMessage(\n      {\n        protocol: BRIDGE_PROTOCOL,\n        type: "ready"');
+  });
+
   it("buildPresetGraph produces exact site counts and vertical TB orientation positions", () => {
     for (const preset of CANVAS_PRESETS) {
       const h = buildPresetGraph(preset.id, "horizontal");

@@ -23,6 +23,7 @@ interface PeerSidebarProps {
   canvasNodeIds: ReadonlySet<string>;
   probedStats: Record<string, ProbedPeerStats>;
   probingId: string | null;
+  activeAuditPeerId?: string | null;
   probeError: string | null;
   isProbingUrl: boolean;
   presetKey?: string;
@@ -37,6 +38,7 @@ export function PeerSidebar({
   canvasNodeIds,
   probedStats,
   probingId,
+  activeAuditPeerId,
   probeError,
   isProbingUrl,
   presetKey,
@@ -137,6 +139,7 @@ export function PeerSidebar({
             const onCanvas = canvasNodeIds.has(peer.id);
             const stats = probedStats[peer.id];
             const isProbing = probingId === peer.id;
+            const isInspected = activeAuditPeerId === peer.id;
             const hasFail = stats && stats.report.failCount > 0;
             const ledClass = hasFail
               ? "bg-rose-500 shadow-[0_0_8px_rgba(239,68,68,0.8)]"
@@ -159,10 +162,12 @@ export function PeerSidebar({
             return (
               <div
                 key={peer.id}
-                className={`group relative border-b border-white/[0.05] px-3.5 py-2.5 transition-all hover:bg-white/[0.025] ${
-                  onCanvas
-                    ? "border-l-2 border-l-emerald-400/80"
-                    : "border-l-2 border-l-transparent opacity-78 hover:opacity-100"
+                className={`group relative border-b border-white/[0.05] px-3.5 py-2.5 transition-all hover:bg-white/[0.03] ${
+                  isInspected
+                    ? "bg-white/[0.045] border-l-2 border-l-sky-400"
+                    : onCanvas
+                      ? "border-l-2 border-l-emerald-400/80"
+                      : "border-l-2 border-l-transparent opacity-85 hover:opacity-100"
                 }`}
               >
                 {/* Line 1: LED + Peer name + trust-tier label */}

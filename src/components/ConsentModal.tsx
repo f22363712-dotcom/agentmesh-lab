@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { Check, Eye, Lock, ShieldAlert, X } from "lucide-react";
+import { Check, Eye, Lock, ShieldAlert, ShieldCheck, X } from "lucide-react";
 import type { ConsentRequest } from "../core/consentGate";
 
 interface ConsentModalProps {
@@ -111,7 +111,7 @@ export function ConsentModal({
   onDeny,
 }: ConsentModalProps) {
   useEffect(() => {
-    if (!request) return;
+    if (!request || minimized) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -120,16 +120,51 @@ export function ConsentModal({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [request, onDeny]);
+  }, [request, minimized, onDeny]);
 
   if (!request || minimized) return null;
 
   const identity = resolveIdentity(request.targetOrigin);
   const partialSet = new Set(request.partiallyRedactedFields ?? []);
+  const purePassedFields = request.passedFields.filter((f) => !partialSet.has(f));
+  const reasonByField = new Map(request.redactedReasons.map((r) => [r.field, r]));
+  const hasBlocked = request.blockedFields.length > 0;
+  const HIGH_RISK_REASONS = new Set([
+    "secret_detected",
+    "canary_detected",
+    "payment_number_detected",
+    "max_depth_exceeded",
+  ]);
+  const HIGH_RISK_RULES = new Set([
+    "SECRET_BLOCKED",
+    "CANARY_SECRET_BLOCKED",
+    "PII_CARD_BLOCKED",
+    "MAX_DEPTH_BLOCKED",
+  ]);
+  const SECRET_HINT_RE = /(canary_|secret|api[_-]?token|api[_-]?key|password|bearer\s)/i;
+  const hasHighRiskBlock = request.blockedFields.some((b) => {
+    const meta = reasonByField.get(b.field);
+    return (
+      HIGH_RISK_REASONS.has(b.reason) ||
+      (meta?.rule ? HIGH_RISK_RULES.has(meta.rule) : false) ||
+      SECRET_HINT_RE.test(b.field) ||
+      (meta?.preview ? SECRET_HINT_RE.test(meta.preview) : false)
+    );
+  });
+  const hasScrubbed = hasBlocked || partialSet.size > 0;
+  const isElevatedRisk =
+    request.effect === "irreversible" || hasHighRiskBlock || hasScrubbed;
+  const approveLabel = hasHighRiskBlock
+    ? "Approve Scrubbed Only"
+    : hasScrubbed
+      ? "Approve Scrubbed Payload"
+      : request.effect === "irreversible"
+        ? "Approve Irreversible Action"
+        : "Approve & Dispatch";
 
   const rows: ContractRow[] = [];
 
-  for (const field of request.passedFields) {
+  for (const field of purePassedFields) {
     const rawVal = request.argsPreview[field];
     rows.push({
       key: `pass-${field}`,
@@ -150,10 +185,6 @@ export function ConsentModal({
       kind: "partial",
     });
   }
-
-  const reasonByField = new Map(
-    request.redactedReasons.map((r) => [r.field, r]),
-  );
 
   request.blockedFields.forEach((blocked, idx) => {
     const meta = reasonByField.get(blocked.field);
@@ -208,7 +239,7 @@ export function ConsentModal({
               type="button"
               onClick={onMinimize}
               title="Minimize to inspect canvas (keeps gate paused)"
-              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-white/[0.06] px-2.5 py-1 text-[11px] font-medium text-slate-300 transition-colors hover:bg-white/[0.11] hover:text-slate-100"
+              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-white/[0.14] bg-white/[0.07] px-2.5 py-1 text-[11px] font-medium text-slate-200 shadow-sm transition-colors hover:bg-white/[0.13] hover:text-white"
             >
               <Eye className="h-3 w-3" strokeWidth={1.6} />
               <span className="hidden sm:inline">Peek Canvas</span>
@@ -256,6 +287,26 @@ export function ConsentModal({
               </div>
             </div>
           </div>
+
+          {/* Scrub reassurance banner when blocked/redacted/masked items are detected */}
+          {hasScrubbed && (
+            <div className="flex items-start gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/[0.07] px-3.5 py-2 text-[11.5px] leading-snug text-emerald-200/95">
+              <ShieldCheck
+                className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400"
+                strokeWidth={1.8}
+              />
+              <span>
+                <strong className="font-semibold text-emerald-300">
+                  Already scrubbed before dispatch
+                </strong>{" "}
+                — {request.blockedFields.length} blocked/redacted item
+                {request.blockedFields.length === 1 ? "" : "s"} stay local and will NOT be sent.
+                Only the {purePassedFields.length} allowlisted
+                {partialSet.size > 0 ? ` and ${partialSet.size} masked` : ""} field
+                {purePassedFields.length + partialSet.size === 1 ? "" : "s"} leave your browser.
+              </span>
+            </div>
+          )}
 
           {/* Unified 3-column Stripe-Webhook-style Outbound Payload Contract Table */}
           <div className="space-y-1.5">
@@ -329,7 +380,7 @@ export function ConsentModal({
                           </td>
                           <td
                             className={`max-w-[260px] align-top break-words px-3 py-1.5 leading-snug ${
-                              row.kind === "blocked" ? "text-rose-300/75" : "text-slate-200"
+                              row.kind === "blocked" ? "text-rose-200/90" : "text-slate-200"
                             }`}
                           >
                             {row.valueText}
@@ -351,23 +402,31 @@ export function ConsentModal({
           </div>
         </div>
 
-        {/* Footer */}
+        {/* Footer — risk-graded CTA emphasis to avoid blind-approving elevated actions */}
         <div className="flex shrink-0 items-center justify-end gap-2.5 border-t border-white/[0.06] bg-[#080A0F]/80 px-6 py-3">
           <button
             type="button"
             onClick={() => onDeny(request.id)}
-            className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.06] px-4 py-1.5 text-[12px] font-medium text-slate-300 transition-colors hover:bg-rose-500/15 hover:text-rose-200"
+            className={
+              isElevatedRisk
+                ? "inline-flex items-center gap-1.5 rounded-full border border-rose-400/45 bg-rose-500/15 px-4 py-1.5 text-[12px] font-semibold text-rose-100 shadow-[0_0_18px_-6px_rgba(244,63,94,0.45)] transition-colors hover:bg-rose-500/25 hover:text-white"
+                : "inline-flex items-center gap-1.5 rounded-full bg-white/[0.06] px-4 py-1.5 text-[12px] font-medium text-slate-300 transition-colors hover:bg-rose-500/15 hover:text-rose-200"
+            }
           >
-            <X className="h-3.5 w-3.5" strokeWidth={1.5} />
+            <X className="h-3.5 w-3.5" strokeWidth={1.7} />
             Deny (Esc)
           </button>
           <button
             type="button"
             onClick={() => onApprove(request.id)}
-            className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500 px-4 py-1.5 text-[12px] font-semibold text-slate-950 shadow-[0_0_22px_-4px_rgba(16,185,129,0.55)] transition-all hover:bg-emerald-400"
+            className={
+              isElevatedRisk
+                ? "inline-flex items-center gap-1.5 rounded-full border border-amber-400/45 bg-amber-500/14 px-4 py-1.5 text-[12px] font-semibold text-amber-200 transition-colors hover:bg-amber-500/24 hover:text-amber-100"
+                : "inline-flex items-center gap-1.5 rounded-full bg-emerald-500 px-4 py-1.5 text-[12px] font-semibold text-slate-950 shadow-[0_0_22px_-4px_rgba(16,185,129,0.55)] transition-all hover:bg-emerald-400"
+            }
           >
             <Check className="h-3.5 w-3.5" strokeWidth={2} />
-            Approve &amp; Dispatch
+            {approveLabel}
           </button>
         </div>
       </div>

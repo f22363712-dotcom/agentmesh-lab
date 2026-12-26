@@ -1,15 +1,18 @@
 import { useMemo, useState } from "react";
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Copy,
   Loader2,
   MinusCircle,
   RefreshCw,
   ScanSearch,
   XCircle,
 } from "lucide-react";
+import { getAuditFixRecipe } from "../core/auditFixSnippets";
 import type { AuditCheckResult, AuditReport } from "../core/manifestAuditor";
 import { formatMs, totalAuditLatencyMs } from "../types/workbench";
 
@@ -69,6 +72,15 @@ export function AuditLatencyTab({
 }: AuditLatencyTabProps) {
   const [filter, setFilter] = useState<AuditFilter>("all");
   const [expandedCode, setExpandedCode] = useState<string | null>(null);
+  const [copiedCode, setCopiedCode] = useState<string | null>(null);
+
+  const handleCopySnippet = (checkCode: string, snippet: string) => {
+    void navigator.clipboard?.writeText(snippet).catch(() => {});
+    setCopiedCode(checkCode);
+    window.setTimeout(() => {
+      setCopiedCode((prev) => (prev === checkCode ? null : prev));
+    }, 1800);
+  };
 
   // Issues-First auto-sort so WARN/FAIL always surface at the top of `All`
   const filteredChecks = useMemo(() => {
@@ -286,7 +298,7 @@ export function AuditLatencyTab({
 
       {/* Borderless hairline check rows (Issues-First sorted with amber/rose left rails) */}
       <div className="relative min-h-0 flex-1">
-        <div className="h-full divide-y divide-white/[0.045] overflow-y-auto pb-8">
+        <div className="h-full divide-y divide-white/[0.045] overflow-y-auto pb-12">
           {isAuditing && !report && (
             <div className="flex items-center justify-center gap-2 py-10 text-[12px] text-slate-400">
               <Loader2 className="h-4 w-4 animate-spin text-emerald-400" strokeWidth={1.5} />
@@ -343,7 +355,7 @@ export function AuditLatencyTab({
                       <span className="font-mono text-[11px] font-medium text-slate-200">
                         {check.code} · {check.id}
                       </span>
-                      <span className="shrink-0 font-mono text-[9.5px] uppercase tracking-[0.06em] text-[#8B95A5]">
+                      <span className="shrink-0 font-mono text-[9.5px] uppercase tracking-[0.06em] text-[#94A3B8]">
                         {check.spec}
                       </span>
                     </div>
@@ -353,20 +365,56 @@ export function AuditLatencyTab({
                   </div>
                 </button>
 
-                {isOpen && (
-                  <div className="space-y-2 border-l border-white/[0.08] pb-3 pl-4 pr-4 ml-10 text-[11px]">
-                    <div className="break-all font-mono text-slate-300">
-                      <span className="text-[#8B95A5]">evidence: </span>
-                      <span className="text-slate-200">{check.evidence}</span>
-                    </div>
-                    {check.fixHint && (
-                      <div className="rounded bg-amber-500/[0.08] px-2.5 py-1.5 text-amber-200/90">
-                        <span className="font-semibold text-amber-300">Fix: </span>
-                        {check.fixHint}
+                {isOpen && (() => {
+                  const fixRecipe =
+                    check.status === "FAIL" || check.status === "WARN"
+                      ? getAuditFixRecipe(check.code, siteUrl || report?.target)
+                      : null;
+                  const isCopied = copiedCode === check.code;
+                  return (
+                    <div className="ml-3 space-y-2 border-l border-white/[0.08] pb-3 pl-2.5 pr-3 text-[11px] sm:ml-10 sm:pl-4 sm:pr-4">
+                      <div className="break-all font-mono text-slate-300">
+                        <span className="text-[#94A3B8]">evidence: </span>
+                        <span className="text-slate-200">{check.evidence}</span>
                       </div>
-                    )}
-                  </div>
-                )}
+                      {check.fixHint && (
+                        <div className="rounded bg-amber-500/[0.08] px-2.5 py-1.5 text-amber-200/90">
+                          <span className="font-semibold text-amber-300">Fix: </span>
+                          {check.fixHint}
+                        </div>
+                      )}
+                      {fixRecipe && (
+                        <div className="obsidian-well overflow-hidden rounded-lg">
+                          <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] bg-white/[0.025] px-2.5 py-1.5">
+                            <span className="min-w-0 truncate font-mono text-[10px] text-slate-300">
+                              {fixRecipe.fileName}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleCopySnippet(check.code, fixRecipe.snippet)}
+                              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-white/[0.07] px-2 py-0.5 font-mono text-[10px] font-medium text-slate-200 transition-colors hover:bg-emerald-500/20 hover:text-emerald-200"
+                            >
+                              {isCopied ? (
+                                <>
+                                  <Check className="h-3 w-3 text-emerald-400" strokeWidth={2} />
+                                  Copied
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="h-3 w-3" strokeWidth={1.6} />
+                                  Copy fix
+                                </>
+                              )}
+                            </button>
+                          </div>
+                          <pre className="max-h-[180px] overflow-x-auto overflow-y-auto px-2.5 py-2 font-mono text-[10px] leading-relaxed text-emerald-100/90">
+                            {fixRecipe.snippet}
+                          </pre>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             );
           })}
