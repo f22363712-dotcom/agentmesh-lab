@@ -143,6 +143,22 @@ describe("exportOfficialSpec round-trip (all 3 presets)", () => {
       for (const [filename, content] of Object.entries(bundle.files)) {
         expect(scanSecrets(content), `Secret hit in ${filename}`).toHaveLength(0);
       }
+
+      // 8. Every file referenced in agent-manifest.json actually exists inside bundle.files (zero 404s)
+      const actions = manifest.actions as { module?: string; bridge?: string; agentTools?: string[] } | undefined;
+      expect(actions?.module).toBeTruthy();
+      expect(actions?.bridge).toBeTruthy();
+      const normalizeRef = (ref: string) => ref.replace(/^\.\//, "");
+      expect(bundle.files[normalizeRef(primaryNet.hocon)]).toBeTruthy();
+      expect(bundle.files[normalizeRef(actions!.module!)]).toBeTruthy();
+      expect(bundle.files[normalizeRef(actions!.bridge!)]).toBeTruthy();
+      expect(bundle.files["bridge/bridge-actions.js"]).toBeTruthy();
+      expect(bundle.files["site-actions.js"]).toContain("export const ACTION_DEFINITIONS");
+      expect(bundle.files["site-actions.js"]).toContain("export async function executeAction");
+      expect(bundle.files["bridge/bridge-actions.js"]).toContain("isOriginAllowed(event.origin)");
+      for (const toolName of actions?.agentTools ?? []) {
+        expect(bundle.files["site-actions.js"]).toContain(`"${toolName}"`);
+      }
     });
   }
 

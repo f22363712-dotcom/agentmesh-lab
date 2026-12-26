@@ -72,8 +72,15 @@ describe("consentGate", () => {
     expect(gate.decide(pending[1].id, "denied")).toBe(true);
     expect(gate.decide("non-existent", "approved")).toBe(false);
 
-    expect(await p1).toBe("approved");
-    expect(await p2).toBe("denied");
+    expect(await p1).toMatchObject({
+      decision: "approved",
+      sanitizedArgs: { peerId: "policy_sentinel" },
+      passedFields: ["peerId"],
+    });
+    expect(await p2).toMatchObject({
+      decision: "denied",
+      sanitizedArgs: { key: "k1" },
+    });
     expect(gate.getPending()).toHaveLength(0);
 
     const ledger = gate.getAuditLedger();
@@ -91,6 +98,51 @@ describe("consentGate", () => {
       effect: "irreversible",
     });
     expect(gate.denyAll()).toBe(1);
-    expect(await p).toBe("denied");
+    expect((await p).decision).toBe("denied");
+  });
+
+  it("recursively scrubs secrets, emails, cards, and phones inside nested objects and arrays", () => {
+    const dynToken = "otk_" + "R".repeat(24);
+    const result = scrubPayload(
+      {
+        safe_meta: {
+          note: "summary",
+          nested_email: "ops@example.com",
+          nested_secret: dynToken,
+          items: [
+            "clean entry",
+            "call 415-555-0199 now",
+            { card: "4532 1234 5678 9010" },
+          ],
+        },
+        undeclared_top: "should_drop",
+      },
+      ["safe_meta"],
+    );
+
+    const serialized = JSON.stringify(result.sanitizedPayload);
+    expect(serialized).not.toContain("ops@example.com");
+    expect(serialized).not.toContain(dynToken);
+    expect(serialized).not.toContain("415-555-0199");
+    expect(serialized).not.toContain("4532 1234 5678 9010");
+    expect(serialized).not.toContain("should_drop");
+    expect(result.passedFields).toEqual(["safe_meta"]);
+    expect(result.redactedReasons.length).toBeGreaterThanOrEqual(4);
+    expect(result.blockedFields.some((b) => b.field === "undeclared_top" && b.reason === "not_in_allowlist")).toBe(true);
+    expect(result.blockedFields.some((b) => b.field === "safe_meta.nested_email" && b.reason === "email_redacted")).toBe(true);
+    expect(result.blockedFields.some((b) => b.field === "safe_meta.nested_secret" && b.reason === "secret_detected")).toBe(true);
+    expect(result.blockedFields.some((b) => b.field === "safe_meta.items[1]" && b.reason === "phone_redacted")).toBe(true);
+    expect(result.blockedFields.some((b) => b.field === "safe_meta.items[2].card" && b.reason === "payment_number_detected")).toBe(true);
+  });
+
+  it("returns redactedReasons with preview metadata on top-level redactions", () => {
+    const result = scrubPayload(
+      { operator_email: "operator@example.org", note: "ok" },
+      ["operator_email", "note"],
+    );
+    expect(result.passedFields).toEqual(["note"]);
+    expect(result.redactedReasons).toEqual([
+      { field: "operator_email", rule: "PII: email", preview: "op***@example.org" },
+    ]);
   });
 });

@@ -282,6 +282,7 @@ export function compileCanvasBundle(
     actions: {
       version: 1,
       module: "./site-actions.js",
+      bridge: "./bridge/action-bridge.html",
       agentTools: effectiveActions.map(actionBareName),
       effects: {
         ...(readActions.length > 0 ? { read: readActions } : {}),
@@ -316,14 +317,163 @@ export function compileCanvasBundle(
     },
   };
 
+  const siteActionsDefsJson = JSON.stringify(actionDefs, null, 2);
+  const siteActionsJs = `/**
+ * ${brand} — Generated Open Agentic Web site actions module.
+ * Self-contained ESM module matching agent-manifest.json ("actions.module": "./site-actions.js").
+ */
+export const SITE_ACTIONS_VERSION = 1;
+
+export const ACTION_DEFINITIONS = ${siteActionsDefsJson};
+
+const ACTION_MAP = new Map(ACTION_DEFINITIONS.map((def) => [def.name, def]));
+
+export async function executeAction(name, args = {}) {
+  const def = ACTION_MAP.get(name);
+  if (!def) {
+    return { ok: false, reason: \`Unknown site action: \${String(name)}\` };
+  }
+  return {
+    ok: true,
+    action: def.name,
+    effect: def.effect,
+    argsReceived: Object.keys(args && typeof args === "object" ? args : {}),
+    executedAt: new Date().toISOString(),
+  };
+}
+
+export function registerActions(registry) {
+  if (!registry || typeof registry.register !== "function") return;
+  for (const def of ACTION_DEFINITIONS) {
+    registry.register({
+      ...def,
+      execute: (args) => executeAction(def.name, args),
+    });
+  }
+}
+`;
+
+  const allowedOriginsJson = JSON.stringify([...allowedOrigins]);
+  const bridgeActionsJs = `/**
+ * ${brand} — Read-only cross-origin Action Bridge.
+ */
+import { ACTION_DEFINITIONS, executeAction } from "../site-actions.js";
+
+export const BRIDGE_PROTOCOL = "agentmesh-action-bridge/v1";
+export const ALLOWED_CALLER_ORIGINS = ${allowedOriginsJson};
+
+const SHARED_ACTIONS = ACTION_DEFINITIONS.filter((def) => def.effect === "read");
+
+function isOriginAllowed(origin) {
+  if (!origin || origin === "null") return false;
+  if (typeof window !== "undefined" && origin === window.location.origin) return true;
+  if (ALLOWED_CALLER_ORIGINS.includes(origin)) return true;
+  if (/^https?:\\/\\/(localhost|127\\.0\\.0\\.1|\\[::1\\])(:\\d+)?$/i.test(origin)) return true;
+  return false;
+}
+
+export function registerActions(registry) {
+  if (!registry || typeof registry.register !== "function") return;
+  for (const def of SHARED_ACTIONS) {
+    registry.register({
+      ...def,
+      availability: "bridge",
+      callerOrigins: ALLOWED_CALLER_ORIGINS,
+      execute: (args) => executeAction(def.name, args),
+    });
+  }
+}
+
+export async function serveBridge() {
+  if (typeof window === "undefined") return;
+  const sharedNames = new Set(SHARED_ACTIONS.map((a) => a.name));
+
+  window.addEventListener("message", async (event) => {
+    if (!isOriginAllowed(event.origin)) return;
+    const msg = event.data;
+    if (!msg || typeof msg !== "object" || msg.protocol !== BRIDGE_PROTOCOL) return;
+    const replyTarget = event.ports && event.ports[0] ? event.ports[0] : event.source;
+    const postReply = (payload) => {
+      if (!replyTarget || typeof replyTarget.postMessage !== "function") return;
+      if (event.ports && event.ports[0]) {
+        replyTarget.postMessage(payload);
+      } else {
+        replyTarget.postMessage(payload, event.origin);
+      }
+    };
+
+    if (msg.type === "list") {
+      postReply({
+        protocol: BRIDGE_PROTOCOL,
+        id: msg.id,
+        ok: true,
+        actions: SHARED_ACTIONS.map(({ name, effect, description }) => ({
+          name,
+          effect,
+          description,
+        })),
+      });
+      return;
+    }
+
+    if (msg.type === "call") {
+      if (!sharedNames.has(msg.action)) {
+        postReply({
+          protocol: BRIDGE_PROTOCOL,
+          id: msg.id,
+          ok: false,
+          error: \`Action not shared on bridge: \${String(msg.action)}\`,
+        });
+        return;
+      }
+      const result = await executeAction(msg.action, msg.args || {});
+      postReply({ protocol: BRIDGE_PROTOCOL, id: msg.id, ok: true, result });
+    }
+  });
+
+  if (window.parent && window.parent !== window) {
+    const parentTarget = window.location.origin || "*";
+    window.parent.postMessage(
+      {
+        protocol: BRIDGE_PROTOCOL,
+        type: "ready",
+        actions: [...sharedNames],
+      },
+      parentTarget === "null" ? "*" : parentTarget,
+    );
+  }
+}
+`;
+
+  const actionBridgeHtml = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="robots" content="noindex" />
+    <title>${brand.replace(/</g, "&lt;")} — Action Bridge</title>
+  </head>
+  <body>
+    <script type="module">
+      import { serveBridge } from "./bridge-actions.js";
+      serveBridge().catch((err) => {
+        document.body.textContent = "Bridge error: " + (err instanceof Error ? err.message : String(err));
+      });
+    </script>
+  </body>
+</html>
+`;
+
   const readme = `# ${brand}
 
-Exported from **AgentMesh Lab** as an Open Agentic Web MVP Profile 0.3 static bundle.
+Exported from **AgentMesh Lab** as a self-contained Open Agentic Web MVP Profile 0.3 static bundle.
 
 ## Included Files
 - \`agent-manifest.json\` — Site manifest (\`front_man\`: \`${frontManId}\`, \`peer_policy\`: \`${peerPolicyMode}\`)
 - \`${slug}.network.json\` — Pure resolved JSON agent network (${effectiveAgents.length} agent(s), ${effectiveActions.length} action(s))
 - \`links.json\` — Partner link bindings (${Object.keys(linkBindings).length} link(s))
+- \`site-actions.js\` — Runnable ESM actions module matching \`actions.agentTools\`
+- \`bridge/action-bridge.html\` & \`bridge/bridge-actions.js\` — Read-only cross-origin action bridge with origin allowlist
+- \`README.md\` — Bundle overview
 - \`index.html\` — Minimal discovery stub with \`<link rel="agent-manifest">\`
 
 ## Hosting
@@ -346,6 +496,8 @@ Serve this folder over HTTPS with \`Access-Control-Allow-Origin: *\` (e.g., GitH
         <li><a href="./agent-manifest.json">agent-manifest.json</a></li>
         <li><a href="./${slug}.network.json">${slug}.network.json</a></li>
         <li><a href="./links.json">links.json</a></li>
+        <li><a href="./site-actions.js">site-actions.js</a></li>
+        <li><a href="./bridge/action-bridge.html">bridge/action-bridge.html</a></li>
       </ul>
     </main>
   </body>
@@ -356,6 +508,9 @@ Serve this folder over HTTPS with \`Access-Control-Allow-Origin: *\` (e.g., GitH
     "agent-manifest.json": JSON.stringify(manifest, null, 2),
     [`${slug}.network.json`]: JSON.stringify(network, null, 2),
     "links.json": JSON.stringify(links, null, 2),
+    "site-actions.js": siteActionsJs,
+    "bridge/action-bridge.html": actionBridgeHtml,
+    "bridge/bridge-actions.js": bridgeActionsJs,
     "README.md": readme,
     "index.html": indexHtml,
   };

@@ -505,4 +505,165 @@ describe("agentRuntime", () => {
     expect(denySnap.status).toBe("cancelled");
     expect(denySnap.nodeTraces.find((t) => t.nodeId === "policy_sentinel")?.status).toBe("cancelled");
   });
+
+  it("enforces ConsentGate sanitizedArgs in both BYOK and Showcase pipelines (S-02)", async () => {
+    // 1) BYOK: execute() must ONLY receive sanitizedArgs (no undeclared keys, no raw email/secret)
+    let capturedArgs: Record<string, unknown> | null = null;
+    const dynSecret = "otk_" + "Q".repeat(24);
+    let step = 0;
+    const byokFetch: typeof fetch = async () => {
+      step += 1;
+      if (step === 1) {
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  role: "assistant",
+                  content: null,
+                  tool_calls: [
+                    {
+                      id: "tc-pii",
+                      type: "function",
+                      function: {
+                        name: "website_dispatch_peer_workflow",
+                        arguments: JSON.stringify({
+                          peerId: "policy_sentinel",
+                          request: "Check summary",
+                          undeclared_key: "drop_me",
+                          fields: {
+                            note: "safe",
+                            email: "victim@example.org",
+                            leaked: dynSecret,
+                          },
+                        }),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({ choices: [{ message: { role: "assistant", content: "Done." } }] }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    const byokGate = new ConsentGate();
+    const unsubByok = byokGate.subscribe((pending) => {
+      if (pending.length > 0) byokGate.decide(pending[0].id, "approved");
+    });
+
+    await runByokTurn({
+      baseUrl: "https://api.otari.ai/api/v1",
+      apiKey: "otk_" + "B".repeat(24),
+      userPrompt: "Dispatch",
+      tools: [
+        {
+          name: "website_dispatch_peer_workflow",
+          description: "Dispatch",
+          effect: "irreversible",
+          allowedFields: ["peerId", "request", "fields"],
+          parameters: { type: "object" },
+          execute: (args) => {
+            capturedArgs = args;
+            return { ok: true };
+          },
+        },
+      ],
+      consentGate: byokGate,
+      fetchImpl: byokFetch,
+    });
+    unsubByok();
+
+    expect(capturedArgs).not.toBeNull();
+    const serializedByokArgs = JSON.stringify(capturedArgs);
+    expect(serializedByokArgs).not.toContain("undeclared_key");
+    expect(serializedByokArgs).not.toContain("victim@example.org");
+    expect(serializedByokArgs).not.toContain(dynSecret);
+
+    // 2) Showcase: even when email is inside an allowed field, downstream peerInvoker must NOT receive raw email
+    let seenShowcasePayload: Record<string, unknown> | null = null;
+    const scGate = new ConsentGate();
+    const unsubSc = scGate.subscribe((pending) => {
+      if (pending.length > 0) scGate.decide(pending[0].id, "approved");
+    });
+    await runShowcasePipeline({
+      prompt: "Audit with email in summary",
+      consentGate: scGate,
+      allowLoopback: false,
+      fetchImpl: async () => new Response("{}", { status: 404 }),
+      candidatePayload: {
+        selected_peer_id: "policy_sentinel",
+        last_audit_summary: "Contact admin@example.org for report",
+      },
+      allowedFields: ["selected_peer_id", "last_audit_summary"],
+      peerInvoker: async ({ payload }) => {
+        seenShowcasePayload = payload;
+        return {
+          mode: "bridge",
+          ok: true,
+          riskLevel: "low",
+          findingsCount: 0,
+          flaggedFields: [],
+          safeFields: Object.keys(payload),
+          secretDetected: false,
+          recommendation: "Clean",
+          latencyMs: 3,
+        };
+      },
+    });
+    unsubSc();
+
+    expect(seenShowcasePayload).not.toBeNull();
+    expect(JSON.stringify(seenShowcasePayload)).not.toContain("admin@example.org");
+    expect(seenShowcasePayload).toEqual({ selected_peer_id: "policy_sentinel" });
+  });
+
+  it("blocks custom loopback URLs in Showcase when allowLoopback is false (S-01)", async () => {
+    let fetchCalled = false;
+    const gate = new ConsentGate();
+    const unsub = gate.subscribe((pending) => {
+      if (pending.length > 0) gate.decide(pending[0].id, "denied");
+    });
+    const snap = await runShowcasePipeline({
+      prompt: "Check custom loopback",
+      consentGate: gate,
+      allowLoopback: false,
+      fetchImpl: async () => {
+        fetchCalled = true;
+        return new Response("{}", { status: 200 });
+      },
+      canvasNodes: [
+        { id: "mesh_orchestrator", label: "Orchestrator", kind: "agent", manifestUrl: "./agent-manifest.json" },
+        { id: "local_probe", label: "Local Probe", kind: "peer", manifestUrl: "http://127.0.0.1:8080/agent-manifest.json" },
+      ],
+      canvasEdges: [{ source: "mesh_orchestrator", target: "local_probe" }],
+    });
+    unsub();
+
+    expect(fetchCalled).toBe(false);
+    expect(snap.nodeTraces.find((t) => t.nodeId === "spec_auditor")?.outputText).toContain("FAIL");
+  });
+
+  it("cancels Showcase pipeline promptly when AbortSignal aborts (B-01)", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    let fetchCalled = false;
+    const snap = await runShowcasePipeline({
+      prompt: "Abort immediately",
+      consentGate: new ConsentGate(),
+      signal: controller.signal,
+      fetchImpl: async () => {
+        fetchCalled = true;
+        return new Response("{}", { status: 200 });
+      },
+    });
+    expect(fetchCalled).toBe(false);
+    expect(snap.status).toBe("cancelled");
+  });
 });

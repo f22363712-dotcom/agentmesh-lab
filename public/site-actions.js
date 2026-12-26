@@ -286,6 +286,9 @@ export function exportNetworkBundle(args = {}) {
       "agent-manifest.json",
       `${slug}.network.json`,
       "links.json",
+      "site-actions.js",
+      "bridge/action-bridge.html",
+      "bridge/bridge-actions.js",
       "README.md",
       "index.html",
     ],
@@ -294,6 +297,60 @@ export function exportNetworkBundle(args = {}) {
   };
 }
 
+const DISPATCH_SECRET_REGEX =
+  /\b(sk-ant-[A-Za-z0-9_-]{8,}|sk-or-v1-[A-Za-z0-9]{8,}|sk-[A-Za-z0-9_-]{16,}|otk_[A-Za-z0-9_]{8,}|AIza[0-9A-Za-z_-]{16,}|gsk_[A-Za-z0-9]{16,}|hf_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|Bearer\s+[A-Za-z0-9._~+/-]{12,})\b/i;
+const DISPATCH_EMAIL_REGEX = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
+const DISPATCH_CARD_REGEX = /\b(?:\d[ -]*?){13,19}\b/g;
+
+function scrubDispatchValue(value, path, redacted) {
+  if (value === null || value === undefined) return value;
+  if (typeof value === "string") {
+    if (DISPATCH_SECRET_REGEX.test(value)) {
+      redacted.push({ field: path, rule: "secret_pattern" });
+      return "[REDACTED_SECRET]";
+    }
+    let out = value;
+    if (DISPATCH_CARD_REGEX.test(out)) {
+      DISPATCH_CARD_REGEX.lastIndex = 0;
+      redacted.push({ field: path, rule: "payment_number_like" });
+      out = out.replace(DISPATCH_CARD_REGEX, "[REDACTED_CARD]");
+    }
+    DISPATCH_CARD_REGEX.lastIndex = 0;
+    if (DISPATCH_EMAIL_REGEX.test(out)) {
+      DISPATCH_EMAIL_REGEX.lastIndex = 0;
+      redacted.push({ field: path, rule: "email_pii" });
+      out = out.replace(DISPATCH_EMAIL_REGEX, (m) => {
+        const parts = m.split("@");
+        return parts[1] ? `${parts[0].slice(0, 2)}***@${parts[1]}` : "[REDACTED_EMAIL]";
+      });
+    }
+    DISPATCH_EMAIL_REGEX.lastIndex = 0;
+    return out;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item, idx) => scrubDispatchValue(item, `${path}[${idx}]`, redacted));
+  }
+  if (typeof value === "object") {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = scrubDispatchValue(v, `${path}.${k}`, redacted);
+    }
+    return out;
+  }
+  return value;
+}
+
+const DEFAULT_ALLOWED_DISPATCH_FIELDS = [
+  "selected_peer_id",
+  "last_audit_summary",
+  "active_node_count",
+  "peerId",
+  "request",
+  "note",
+  "topic",
+  "status",
+];
+
 export async function dispatchPeerWorkflow(args = {}) {
   const peerId = args && typeof args.peerId === "string" && args.peerId.trim()
     ? args.peerId.trim()
@@ -301,7 +358,24 @@ export async function dispatchPeerWorkflow(args = {}) {
   const request = args && typeof args.request === "string" && args.request.trim()
     ? args.request.trim()
     : "Compliance check";
-  const fields = args && args.fields && typeof args.fields === "object" ? args.fields : {};
+  const rawFields = args && args.fields && typeof args.fields === "object" && !Array.isArray(args.fields)
+    ? args.fields
+    : {};
+  const explicitAllowlist = Array.isArray(args && args.allowedFields)
+    ? args.allowedFields.filter((f) => typeof f === "string" && f.trim() && f !== "*")
+    : DEFAULT_ALLOWED_DISPATCH_FIELDS;
+  const allowSet = new Set(explicitAllowlist);
+
+  const sanitizedFields = {};
+  const redacted = [];
+  for (const [k, v] of Object.entries(rawFields)) {
+    if (!allowSet.has(k)) {
+      redacted.push({ field: k, rule: "not_in_allowlist" });
+      continue;
+    }
+    sanitizedFields[k] = scrubDispatchValue(v, k, redacted);
+  }
+
   const receiptId = `mesh-${Date.now().toString(36)}`;
   let screening = null;
   if (peerId === "policy_sentinel") {
@@ -313,8 +387,8 @@ export async function dispatchPeerWorkflow(args = {}) {
       const mod = await import(/* @vite-ignore */ peerModUrl);
       if (typeof mod.screenPayloadFields === "function" && typeof mod.checkPolicyRules === "function") {
         const screenRes = mod.screenPayloadFields({
-          payload: fields,
-          allowedFields: Object.keys(fields),
+          payload: rawFields,
+          allowedFields: explicitAllowlist,
         });
         const policyRes = mod.checkPolicyRules({
           usesHttps: typeof location === "undefined" ? true : location.protocol === "https:",
@@ -340,19 +414,34 @@ export async function dispatchPeerWorkflow(args = {}) {
         };
       }
     } catch {
-      screening = { mode: "fallback", riskLevel: "low", safeFields: Object.keys(fields), flaggedCount: 0, findingsCount: 0 };
+      screening = {
+        mode: "fallback",
+        riskLevel: redacted.length > 0 ? "medium" : "low",
+        safeFields: Object.keys(sanitizedFields),
+        flaggedCount: redacted.length,
+        findingsCount: 0,
+      };
     }
   }
   const host = getHostState();
   if (host && typeof host.recordDispatch === "function") {
-    host.recordDispatch({ receiptId, peerId, request, fields, screening, dispatchedAt: new Date().toISOString() });
+    host.recordDispatch({
+      receiptId,
+      peerId,
+      request,
+      fields: sanitizedFields,
+      redacted,
+      screening,
+      dispatchedAt: new Date().toISOString(),
+    });
   }
   return {
     ok: true,
     receiptId,
     peerId,
     requestPreview: request.slice(0, 140),
-    passedFieldNames: Object.keys(fields),
+    passedFieldNames: Object.keys(sanitizedFields),
+    redactedFieldNames: redacted.map((r) => r.field),
     ...(screening ? { screening } : {}),
     dispatchedAt: new Date().toISOString(),
   };

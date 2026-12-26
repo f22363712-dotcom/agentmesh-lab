@@ -134,11 +134,101 @@ describe("manifestAuditor", () => {
     expect(isPrivateOrReservedHost("::1")).toBe(true);
     expect(isPrivateOrReservedHost("montbaga.github.io")).toBe(false);
 
+    // S-01: WHATWG hex-normalized IPv4-mapped IPv6 addresses, ULA, link-local, .local/.internal
+    expect(isPrivateOrReservedHost("[::ffff:7f00:1]")).toBe(true);
+    expect(isPrivateOrReservedHost("::ffff:7f00:1")).toBe(true);
+    expect(isPrivateOrReservedHost("[::ffff:a9fe:a9fe]")).toBe(true);
+    expect(isPrivateOrReservedHost("::ffff:0a00:0001")).toBe(true);
+    expect(isPrivateOrReservedHost("::ffff:127.0.0.1")).toBe(true);
+    expect(isPrivateOrReservedHost("0:0:0:0:0:ffff:127.0.0.1")).toBe(true);
+    expect(isPrivateOrReservedHost("fc00::1")).toBe(true);
+    expect(isPrivateOrReservedHost("fd12:3456::1")).toBe(true);
+    expect(isPrivateOrReservedHost("fe80::1")).toBe(true);
+    expect(isPrivateOrReservedHost("printer.local")).toBe(true);
+    expect(isPrivateOrReservedHost("metadata.google.internal")).toBe(true);
+
     const report = auditLocalManifestAndNetwork(validManifest(), validNetwork(), {
       targetUrl: "https://169.254.169.254/latest/meta-data/",
       allowLoopback: true,
     });
     expect(report.checks.find((c) => c.code === "S1")?.status).toBe("FAIL");
+
+    const mappedMetaReport = auditLocalManifestAndNetwork(validManifest(), validNetwork(), {
+      targetUrl: "https://[::ffff:169.254.169.254]/latest/meta-data/",
+      allowLoopback: true,
+    });
+    expect(mappedMetaReport.checks.find((c) => c.code === "S1")?.status).toBe("FAIL");
+
+    const mappedLoopReport = auditLocalManifestAndNetwork(validManifest(), validNetwork(), {
+      targetUrl: "https://[::ffff:127.0.0.1]/agent-manifest.json",
+      allowLoopback: false,
+    });
+    expect(mappedLoopReport.checks.find((c) => c.code === "S1")?.status).toBe("FAIL");
+  });
+
+  it("audits all declared networks[] entries instead of only networks[0]", async () => {
+    const multiManifest = {
+      ...validManifest(),
+      networks: [
+        { name: "demo_mesh", front_man: "orchestrator", hocon: "./demo_mesh.network.json" },
+        { name: "secondary_net", front_man: "sec_agent", hocon: "./secondary.network.json" },
+      ],
+    };
+    const badSecondary = {
+      metadata: { description: "Has unresolved ${SECRET_URL}" },
+      tools: [
+        {
+          name: "sec_agent",
+          instructions: "Check policy.",
+          allow: { to_downstream: { sly_data: ["*"] } },
+          tools: [],
+        },
+      ],
+    };
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith("agent-manifest.json")) {
+        return new Response(JSON.stringify(multiManifest), {
+          status: 200,
+          headers: { "Access-Control-Allow-Origin": "*" },
+        });
+      }
+      if (url.endsWith("demo_mesh.network.json")) {
+        return new Response(JSON.stringify(validNetwork()), {
+          status: 200,
+          headers: { "Access-Control-Allow-Origin": "*" },
+        });
+      }
+      if (url.endsWith("secondary.network.json")) {
+        return new Response(JSON.stringify(badSecondary), {
+          status: 200,
+          headers: { "Access-Control-Allow-Origin": "*" },
+        });
+      }
+      return new Response(JSON.stringify({ version: 1, networks: {} }), { status: 200 });
+    };
+
+    const report = await auditSiteUrl("https://example.org/demo/", { fetchImpl: mockFetch });
+    const n13 = report.checks.find((c) => c.code === "N13");
+    expect(n13?.status).toBe("FAIL");
+    expect(n13?.evidence).toContain("secondary_net");
+    expect(n13?.evidence).toContain("unresolved ${...}");
+  });
+
+  it("stops remote audit immediately when AbortSignal is already aborted", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    let fetchCalled = false;
+    const mockFetch: typeof fetch = async () => {
+      fetchCalled = true;
+      return new Response("{}", { status: 200 });
+    };
+    const report = await auditSiteUrl("https://example.org/demo/", {
+      fetchImpl: mockFetch,
+      signal: controller.signal,
+    });
+    expect(fetchCalled).toBe(false);
+    expect(report.verdict).toBe("FAIL");
   });
 
   it("reports missing CORS header on remote manifest fetch", async () => {

@@ -7,7 +7,7 @@
  */
 
 import type { ConsentGate } from "../core/consentGate";
-import { auditSiteUrl, type AuditReport } from "../core/manifestAuditor";
+import { auditSiteUrl, isLoopbackHost, type AuditReport } from "../core/manifestAuditor";
 import { maskSecretsInText, scrubObjectSecrets } from "../core/secretGuard";
 import type { NodeRunStatus, NodeTrace, RunSnapshot, ToolTrace } from "../core/traceDiff";
 import { COMPANION_POLICY_SENTINEL, VERIFIED_PEERS } from "../data/verifiedPeers";
@@ -70,6 +70,8 @@ export interface AgentToolDef {
   readonly description: string;
   readonly effect: "read" | "write" | "irreversible";
   readonly targetOrigin?: string;
+  readonly allowedFields?: readonly string[];
+  readonly allowEmailFields?: readonly string[];
   readonly parameters: Record<string, unknown>;
   readonly execute: (args: Record<string, unknown>) => Promise<unknown> | unknown;
 }
@@ -108,6 +110,7 @@ export interface PolicySentinelInvokeOptions {
   readonly timeoutMs?: number;
   readonly usesHttps?: boolean;
   readonly peerPolicyMode?: string;
+  readonly signal?: AbortSignal;
 }
 
 export interface ShowcasePipelineOptions {
@@ -116,6 +119,8 @@ export interface ShowcasePipelineOptions {
   readonly onNodeStatus?: NodeTelemetryCallback;
   readonly onAuditReport?: (peerUrl: string, report: AuditReport, totalMs: number, peerId?: string) => void;
   readonly fetchImpl?: typeof fetch;
+  readonly allowLoopback?: boolean;
+  readonly signal?: AbortSignal;
   readonly targetPeerUrl?: string;
   readonly canvasNodes?: readonly CanvasNodeInput[];
   readonly canvasEdges?: readonly CanvasEdgeInput[];
@@ -128,6 +133,11 @@ export interface ShowcasePipelineOptions {
   readonly candidatePayload?: Record<string, unknown>;
   readonly allowedFields?: readonly string[];
   readonly label?: string;
+}
+
+export function isCurrentOriginLoopback(): boolean {
+  if (typeof window === "undefined" || !window.location?.hostname) return false;
+  return isLoopbackHost(window.location.hostname);
 }
 
 export const AGENTMESH_FRONT_INSTRUCTIONS =
@@ -183,18 +193,12 @@ function resolveHttpAssetUrl(rawUrl: string): string | null {
   return null;
 }
 
-function buildFilteredPayload(
-  payload: Record<string, unknown>,
-  allowedFields: readonly string[],
-): Record<string, unknown> {
-  const allowSet = new Set(allowedFields);
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(payload)) {
-    if (allowSet.size === 0 || allowSet.has(k)) {
-      out[k] = v;
-    }
+function resolveOriginSafe(rawUrl: string): string | null {
+  try {
+    return new URL(rawUrl).origin;
+  } catch {
+    return null;
   }
-  return scrubObjectSecrets(out);
 }
 
 function parseSentinelResults(
@@ -239,23 +243,38 @@ function parseSentinelResults(
 
 function callBridgeAction(
   iframe: HTMLIFrameElement,
+  targetOrigin: string,
   action: string,
   args: Record<string, unknown>,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
     const channel = new MessageChannel();
     const id = `call-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-    const timer = setTimeout(() => {
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
       channel.port1.close();
+    };
+    const onAbort = () => {
+      cleanup();
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    const timer = setTimeout(() => {
+      cleanup();
       reject(new Error(`Bridge call timed out: ${action}`));
     }, timeoutMs);
+    signal?.addEventListener("abort", onAbort, { once: true });
 
     channel.port1.onmessage = (event) => {
       const msg = event.data as Record<string, unknown> | undefined;
       if (!msg || msg.protocol !== BRIDGE_PROTOCOL || msg.id !== id) return;
-      clearTimeout(timer);
-      channel.port1.close();
+      cleanup();
       if (msg.ok === false) {
         reject(new Error(typeof msg.error === "string" ? msg.error : "Bridge action failed"));
         return;
@@ -265,14 +284,13 @@ function callBridgeAction(
 
     const win = iframe.contentWindow;
     if (!win) {
-      clearTimeout(timer);
-      channel.port1.close();
+      cleanup();
       reject(new Error("Bridge iframe window unavailable"));
       return;
     }
     win.postMessage(
       { protocol: BRIDGE_PROTOCOL, type: "call", id, action, args },
-      "*",
+      targetOrigin,
       [channel.port2],
     );
   });
@@ -286,25 +304,44 @@ async function invokePolicySentinelViaBridge(
     usesHttps: boolean;
     peerPolicyMode: string;
     timeoutMs: number;
+    signal?: AbortSignal;
   },
 ): Promise<PolicySentinelInvocationResult> {
+  if (args.signal?.aborted) {
+    throw new DOMException("Aborted", "AbortError");
+  }
   const start = nowMs();
+  const bridgeOrigin = resolveOriginSafe(bridgeUrl) ?? window.location.origin;
+  const isSameOrigin = bridgeOrigin === window.location.origin;
+
   const iframe = document.createElement("iframe");
   iframe.src = bridgeUrl;
-  iframe.setAttribute("sandbox", "allow-scripts allow-same-origin");
+  iframe.referrerPolicy = "no-referrer";
+  // Avoid Chrome's sandbox-escape warning on trusted same-origin companion frames;
+  // keep strict cross-origin sandbox ONLY for genuinely cross-origin peers.
+  if (!isSameOrigin) {
+    iframe.setAttribute("sandbox", "allow-scripts allow-same-origin");
+  }
   iframe.setAttribute("aria-hidden", "true");
   iframe.setAttribute("data-agentmesh-bridge", "policy-sentinel");
   iframe.style.display = "none";
 
   let onReady: ((event: MessageEvent) => void) | null = null;
   let readyTimer: ReturnType<typeof setTimeout> | null = null;
+  let onReadyAbort: (() => void) | null = null;
 
   try {
     await new Promise<void>((resolve, reject) => {
+      onReadyAbort = () => {
+        if (readyTimer) clearTimeout(readyTimer);
+        reject(new DOMException("Aborted", "AbortError"));
+      };
+      args.signal?.addEventListener("abort", onReadyAbort, { once: true });
       readyTimer = setTimeout(() => {
         reject(new Error("Policy Sentinel bridge ready timeout"));
       }, args.timeoutMs);
       onReady = (event: MessageEvent) => {
+        if (event.origin !== bridgeOrigin) return;
         const msg = event.data as Record<string, unknown> | undefined;
         if (
           msg &&
@@ -322,12 +359,15 @@ async function invokePolicySentinelViaBridge(
 
     const screenRes = await callBridgeAction(
       iframe,
+      bridgeOrigin,
       "screen_payload_fields",
       { payload: args.payload, allowedFields: [...args.allowedFields] },
       args.timeoutMs,
+      args.signal,
     );
     const policyRes = await callBridgeAction(
       iframe,
+      bridgeOrigin,
       "check_policy_rules",
       {
         usesHttps: args.usesHttps,
@@ -335,6 +375,7 @@ async function invokePolicySentinelViaBridge(
         peerPolicyMode: args.peerPolicyMode,
       },
       args.timeoutMs,
+      args.signal,
     );
     const flaggedArr = Array.isArray(screenRes.flagged) ? screenRes.flagged : [];
     const unapprovedFields = flaggedArr
@@ -346,6 +387,7 @@ async function invokePolicySentinelViaBridge(
       .filter(Boolean);
     const riskRes = await callBridgeAction(
       iframe,
+      bridgeOrigin,
       "summarize_compliance_risk",
       {
         issueCount: Array.isArray(policyRes.findings) ? policyRes.findings.length : 0,
@@ -353,10 +395,12 @@ async function invokePolicySentinelViaBridge(
         unapprovedFields,
       },
       args.timeoutMs,
+      args.signal,
     );
     return parseSentinelResults("bridge", screenRes, policyRes, riskRes, nowMs() - start);
   } finally {
     if (readyTimer) clearTimeout(readyTimer);
+    if (onReadyAbort) args.signal?.removeEventListener("abort", onReadyAbort);
     if (onReady) window.removeEventListener("message", onReady);
     iframe.remove();
   }
@@ -395,8 +439,12 @@ export async function invokePolicySentinelPeer(
           usesHttps,
           peerPolicyMode,
           timeoutMs,
+          signal: options.signal,
         });
-      } catch {
+      } catch (err) {
+        if (options.signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
+          throw err;
+        }
         // Fall through to dynamic module import
       }
     }
@@ -541,37 +589,69 @@ export async function runShowcasePipeline(options: ShowcasePipelineOptions): Pro
   const auditToolCalls: ToolTrace[] = [];
   const auditLines: string[] = [];
 
+  const effectiveAllowLoopback = options.allowLoopback ?? isCurrentOriginLoopback();
+  let runCancelled = Boolean(options.signal?.aborted);
+
   for (let i = 0; i < peerNodes.length; i += 1) {
     const peer = peerNodes[i];
+    if (options.signal?.aborted) {
+      runCancelled = true;
+      emit(peer.id, "cancelled", "Run cancelled by visitor");
+      auditLines.push(`${peer.label}: Cancelled before audit.`);
+      auditToolCalls.push({
+        id: `${runId}-tc-audit-${i + 1}`,
+        toolName: "website_inspect_site_manifest",
+        effect: "read",
+        args: { peerId: peer.id, url: peer.manifestUrl },
+        status: "cancelled",
+        resultSummary: "Cancelled by visitor.",
+        latencyMs: 0,
+        timestamp: new Date().toISOString(),
+      });
+      continue;
+    }
     const resolvedUrl = resolveHttpAssetUrl(peer.manifestUrl) ?? peer.manifestUrl;
     emit(peer.id, "running", `Fetching ${peer.label} manifest`);
     const singleStart = nowMs();
     let singleSummary = "";
-    let singleStatus: "succeeded" | "error" = "succeeded";
+    let singleStatus: "succeeded" | "error" | "cancelled" = "succeeded";
     let singleFailCount: number | undefined;
     try {
       const report = await auditSiteUrl(resolvedUrl, {
         timeoutMs: 6000,
         fetchImpl: options.fetchImpl,
-        allowLoopback: true,
+        allowLoopback: effectiveAllowLoopback,
+        signal: options.signal,
       });
-      const manifestMs = report.metrics.manifestMs ?? 0;
-      singleFailCount = report.failCount;
-      const totalAuditMs = Math.round(
-        (report.metrics.manifestMs ?? 0) +
-          (report.metrics.linksMs ?? 0) +
-          (report.metrics.networkMs ?? 0),
-      );
-      options.onAuditReport?.(peer.manifestUrl, report, totalAuditMs, peer.id);
-      singleSummary = `${peer.label}: Verdict ${report.verdict} (${report.passCount} PASS / ${report.warnCount} WARN / ${report.failCount} FAIL, manifest ${manifestMs}ms)`;
+      if (options.signal?.aborted) {
+        runCancelled = true;
+        singleStatus = "cancelled";
+        singleSummary = `${peer.label}: Audit cancelled by visitor.`;
+      } else {
+        const manifestMs = report.metrics.manifestMs ?? 0;
+        singleFailCount = report.failCount;
+        const totalAuditMs = Math.round(
+          (report.metrics.manifestMs ?? 0) +
+            (report.metrics.linksMs ?? 0) +
+            (report.metrics.networkMs ?? 0),
+        );
+        options.onAuditReport?.(peer.manifestUrl, report, totalAuditMs, peer.id);
+        singleSummary = `${peer.label}: Verdict ${report.verdict} (${report.passCount} PASS / ${report.warnCount} WARN / ${report.failCount} FAIL, manifest ${manifestMs}ms)`;
+      }
     } catch (err) {
-      singleStatus = "error";
-      const peerFallback = VERIFIED_PEERS.find(
-        (p) => p.manifestUrl === peer.manifestUrl || p.id === peer.id,
-      );
-      singleSummary = peerFallback
-        ? `${peer.label}: Live fetch blocked (${err instanceof Error ? err.message : "offline"}). Fallback baseline: ${peerFallback.baselineManifestMs}ms, CORS ${peerFallback.cors}.`
-        : `${peer.label}: Live fetch unavailable: ${err instanceof Error ? err.message : String(err)}`;
+      if (options.signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
+        runCancelled = true;
+        singleStatus = "cancelled";
+        singleSummary = `${peer.label}: Audit cancelled by visitor.`;
+      } else {
+        singleStatus = "error";
+        const peerFallback = VERIFIED_PEERS.find(
+          (p) => p.manifestUrl === peer.manifestUrl || p.id === peer.id,
+        );
+        singleSummary = peerFallback
+          ? `${peer.label}: Live fetch blocked (${err instanceof Error ? err.message : "offline"}). Fallback baseline: ${peerFallback.baselineManifestMs}ms, CORS ${peerFallback.cors}.`
+          : `${peer.label}: Live fetch unavailable: ${err instanceof Error ? err.message : String(err)}`;
+      }
     }
     const singleLatency = Math.max(1, Math.round(nowMs() - singleStart));
     auditLines.push(singleSummary);
@@ -586,7 +666,11 @@ export async function runShowcasePipeline(options: ShowcasePipelineOptions): Pro
       latencyMs: singleLatency,
       timestamp: new Date().toISOString(),
     });
-    emit(peer.id, singleStatus === "error" ? "error" : "done", singleSummary);
+    emit(
+      peer.id,
+      singleStatus === "error" ? "error" : singleStatus === "cancelled" ? "cancelled" : "done",
+      singleSummary,
+    );
   }
 
   const auditSummary =
@@ -595,14 +679,31 @@ export async function runShowcasePipeline(options: ShowcasePipelineOptions): Pro
   nodeTraces.push({
     nodeId: "spec_auditor",
     label: "Spec Auditor",
-    status: "done",
+    status: runCancelled ? "cancelled" : "done",
     startedAt: new Date().toISOString(),
     endedAt: new Date().toISOString(),
     latencyMs: audLatency,
     outputText: auditSummary,
     toolCalls: auditToolCalls,
   });
-  emit("spec_auditor", "done", auditSummary);
+  emit("spec_auditor", runCancelled ? "cancelled" : "done", auditSummary);
+
+  if (runCancelled) {
+    const totalDurationMs = Math.max(1, Math.round(nowMs() - runStart));
+    return {
+      id: runId,
+      label: options.label ?? `Showcase (${new Date().toLocaleTimeString()})`,
+      mode: "showcase",
+      prompt: maskSecretsInText(options.prompt),
+      status: "cancelled",
+      startedAt,
+      endedAt: new Date().toISOString(),
+      totalDurationMs,
+      finalOutput: `Showcase run cancelled by visitor after ${totalDurationMs.toLocaleString("en-US")} ms.\n- Audit: ${auditSummary}`,
+      nodeTraces,
+      consentEvents: options.consentGate.getAuditLedger().slice(startLedgerLen),
+    };
+  }
 
   // 3. composer_planner
   emit("composer_planner", "running", "Preparing outbound payload");
@@ -666,7 +767,7 @@ export async function runShowcasePipeline(options: ShowcasePipelineOptions): Pro
   const isSentinelTarget = dispatchTarget.id === COMPANION_POLICY_SENTINEL.id;
   emit(dispatchTarget.id, "awaiting_consent", "Waiting for visitor approval");
   const peerStart = nowMs();
-  const decision = await options.consentGate.request({
+  const consentResult = await options.consentGate.request({
     actionName: "dispatch_peer_workflow",
     targetOrigin: dispatchTarget.manifestUrl,
     effect: "irreversible",
@@ -676,13 +777,15 @@ export async function runShowcasePipeline(options: ShowcasePipelineOptions): Pro
       ? "Forward scrubbed audit summary to Policy Sentinel for compliance screening."
       : `Forward scrubbed sly_data allowlist payload to ${dispatchTarget.label}.`,
   });
-  const peerApproved = decision === "approved";
-  const scrubbedPayload = buildFilteredPayload(payload, allowedFields);
+  const peerApproved = consentResult.decision === "approved" && !options.signal?.aborted;
+  const scrubbedPayload = consentResult.sanitizedArgs;
   let peerOutput: string;
   let invokeMeta: Record<string, unknown> = { peerId: dispatchTarget.id, approved: peerApproved };
 
   if (!peerApproved) {
-    peerOutput = `The user denied the cross-site dispatch to ${dispatchTarget.label}. Nothing was sent.`;
+    peerOutput = options.signal?.aborted
+      ? `Run cancelled before dispatching to ${dispatchTarget.label}. Nothing was sent.`
+      : `The user denied the cross-site dispatch to ${dispatchTarget.label}. Nothing was sent.`;
   } else if (isSentinelTarget || options.peerInvoker) {
     const invoker = options.peerInvoker
       ? options.peerInvoker({
@@ -694,8 +797,43 @@ export async function runShowcasePipeline(options: ShowcasePipelineOptions): Pro
       : invokePolicySentinelPeer({
           payload: scrubbedPayload,
           allowedFields,
+          signal: options.signal,
         });
-    const invokeResult = await invoker;
+    let invokeResult: PolicySentinelInvocationResult;
+    try {
+      invokeResult = await invoker;
+    } catch (err) {
+      if (options.signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
+        const peerLatencyAbort = Math.max(1, Math.round(nowMs() - peerStart));
+        const cancelMsg = `Run cancelled while dispatching to ${dispatchTarget.label}.`;
+        nodeTraces.push({
+          nodeId: dispatchTarget.id,
+          label: dispatchTarget.label,
+          status: "cancelled",
+          startedAt: new Date().toISOString(),
+          endedAt: new Date().toISOString(),
+          latencyMs: peerLatencyAbort,
+          outputText: cancelMsg,
+          toolCalls: [],
+        });
+        emit(dispatchTarget.id, "cancelled", cancelMsg);
+        const totalDurationMs = Math.max(1, Math.round(nowMs() - runStart));
+        return {
+          id: runId,
+          label: options.label ?? `Showcase (${new Date().toLocaleTimeString()})`,
+          mode: "showcase",
+          prompt: maskSecretsInText(options.prompt),
+          status: "cancelled",
+          startedAt,
+          endedAt: new Date().toISOString(),
+          totalDurationMs,
+          finalOutput: cancelMsg,
+          nodeTraces,
+          consentEvents: options.consentGate.getAuditLedger().slice(startLedgerLen),
+        };
+      }
+      throw err;
+    }
     invokeMeta = {
       peerId: dispatchTarget.id,
       mode: invokeResult.mode,
@@ -1062,16 +1200,19 @@ export async function runByokTurn(options: ByokTurnOptions): Promise<ByokTurnRes
         }
 
         // Enforce HITL ConsentGate before executing irreversible tools
+        let effectiveArgs: Record<string, unknown> = parsedArgs;
         if (toolDef.effect === "irreversible") {
           emit("policy_sentinel", "awaiting_consent", `Awaiting approval for ${toolDef.name}`);
-          const decision = await options.consentGate.request({
+          const consentResult = await options.consentGate.request({
             actionName: toolDef.name,
             targetOrigin: toolDef.targetOrigin ?? endpoint,
             effect: "irreversible",
             args: parsedArgs,
+            allowedFields: toolDef.allowedFields,
+            allowEmailFields: toolDef.allowEmailFields,
             knownSecrets,
           });
-          if (decision === "denied") {
+          if (consentResult.decision === "denied") {
             const cancelledPayload = {
               status: "cancelled",
               reason: "The user declined the action.",
@@ -1086,7 +1227,7 @@ export async function runByokTurn(options: ByokTurnOptions): Promise<ByokTurnRes
               id: tc.id,
               toolName: toolDef.name,
               effect: toolDef.effect,
-              args: scrubObjectSecrets(parsedArgs, knownSecrets),
+              args: scrubObjectSecrets(consentResult.sanitizedArgs, knownSecrets),
               status: "cancelled",
               resultSummary: cancelledPayload.reason,
               latencyMs: Math.round(nowMs() - tcStart),
@@ -1095,11 +1236,13 @@ export async function runByokTurn(options: ByokTurnOptions): Promise<ByokTurnRes
             emit("policy_sentinel", "cancelled", `Denied ${toolDef.name}`);
             continue;
           }
+          // Strictly pass ONLY the scrubbed & approved sanitizedArgs to downstream execute()
+          effectiveArgs = consentResult.sanitizedArgs;
           emit("policy_sentinel", "done", `Approved ${toolDef.name}`);
         }
 
         try {
-          const result = await toolDef.execute(parsedArgs);
+          const result = await toolDef.execute(effectiveArgs);
           const safeResult = scrubObjectSecrets(result, knownSecrets);
           const envelope = {
             status: "succeeded",
@@ -1115,7 +1258,7 @@ export async function runByokTurn(options: ByokTurnOptions): Promise<ByokTurnRes
             id: tc.id,
             toolName: toolDef.name,
             effect: toolDef.effect,
-            args: scrubObjectSecrets(parsedArgs, knownSecrets),
+            args: scrubObjectSecrets(effectiveArgs, knownSecrets),
             status: "succeeded",
             resultSummary: maskSecretsInText(JSON.stringify(safeResult).slice(0, 180), knownSecrets),
             latencyMs: Math.round(nowMs() - tcStart),
@@ -1137,7 +1280,7 @@ export async function runByokTurn(options: ByokTurnOptions): Promise<ByokTurnRes
             id: tc.id,
             toolName: toolDef.name,
             effect: toolDef.effect,
-            args: scrubObjectSecrets(parsedArgs, knownSecrets),
+            args: scrubObjectSecrets(effectiveArgs, knownSecrets),
             status: "error",
             resultSummary: msg,
             latencyMs: Math.round(nowMs() - tcStart),

@@ -17,7 +17,7 @@ import { PeerSidebar } from "./components/PeerSidebar";
 import { TracesDiffTab } from "./components/TracesDiffTab";
 import { compileCanvasBundle } from "./core/bundleExporter";
 import { ConsentGate, type ConsentRequest } from "./core/consentGate";
-import { auditSiteUrl, isLoopbackHost, type AuditReport } from "./core/manifestAuditor";
+import { auditSiteUrl, type AuditReport } from "./core/manifestAuditor";
 import {
   deleteTrace as _unusedDeleteTrace,
   loadTraces,
@@ -31,6 +31,8 @@ import {
   type VerifiedPeerEntry,
 } from "./data/verifiedPeers";
 import {
+  invokePolicySentinelPeer,
+  isCurrentOriginLoopback,
   PROVIDER_PRESETS,
   runByokTurn,
   runShowcasePipeline,
@@ -83,11 +85,6 @@ function loadByokConfig(): StoredByokConfig {
   } catch {
     return { providerId: "otari", apiKey: "", model: PROVIDER_PRESETS[0].defaultModel };
   }
-}
-
-function isCurrentOriginLoopback(): boolean {
-  if (typeof window === "undefined") return false;
-  return isLoopbackHost(window.location.hostname);
 }
 
 function detectCanvasOrientation(): CanvasOrientation {
@@ -144,6 +141,8 @@ export function App() {
   const [isAuditing, setIsAuditing] = useState(false);
   const probedStatsRef = useRef<Record<string, ProbedPeerStats>>({});
   const auditPeerIdRef = useRef<string>(COMPANION_POLICY_SENTINEL.id);
+  const auditSeqRef = useRef(0);
+  const auditAbortRef = useRef<AbortController | null>(null);
 
   const [traces, setTraces] = useState<RunSnapshot[]>(() => loadTraces());
   const [runAId, setRunAId] = useState<string>(() => {
@@ -251,7 +250,7 @@ export function App() {
     [setNodes],
   );
 
-  // Live audit runner
+  // Live audit runner with monotonic sequence guard so slower requests never clobber active panel state
   const runAuditForTarget = useCallback(
     async (
       peerId: string,
@@ -259,6 +258,10 @@ export function App() {
       manifestUrl: string,
       options?: { switchTab?: boolean; addIfCustom?: boolean },
     ): Promise<AuditReport | null> => {
+      const seq = ++auditSeqRef.current;
+      const controller = new AbortController();
+      auditAbortRef.current = controller;
+
       setIsAuditing(true);
       setProbingId(peerId);
       setProbeError(null);
@@ -282,16 +285,23 @@ export function App() {
       const absUrl = resolveAbsoluteManifestUrl(manifestUrl);
       try {
         const report = await auditSiteUrl(absUrl, {
-          allowLoopback: isCurrentOriginLoopback() || manifestUrl.startsWith("./"),
+          allowLoopback: isCurrentOriginLoopback(),
           timeoutMs: 8000,
+          signal: controller.signal,
         });
         const totalMs = totalAuditLatencyMs(report);
-        setAuditReport(report);
+        const isCurrent = seq === auditSeqRef.current;
+
+        if (isCurrent) {
+          setAuditReport(report);
+        }
 
         if (report.failCount > 0 && report.checks[0]?.code === "S1" && report.checks[0]?.status === "FAIL") {
-          setProbeError(
-            `${report.checks[0].evidence} Use a public HTTPS manifest URL or switch to the local Policy Sentinel peer.`,
-          );
+          if (isCurrent) {
+            setProbeError(
+              `${report.checks[0].evidence} Use a public HTTPS manifest URL or switch to the local Policy Sentinel peer.`,
+            );
+          }
           return report;
         }
 
@@ -398,17 +408,22 @@ export function App() {
 
         return report;
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        setProbeError(
-          `Could not fetch manifest (${msg}). This origin may block CORS or be offline. Try Policy Sentinel instead.`,
-        );
+        if (seq === auditSeqRef.current) {
+          const msg = err instanceof Error ? err.message : String(err);
+          setProbeError(
+            `Could not fetch manifest (${msg}). This origin may block CORS or be offline. Try Policy Sentinel instead.`,
+          );
+        }
         return null;
       } finally {
-        setIsAuditing(false);
-        setProbingId(null);
+        if (seq === auditSeqRef.current) {
+          setIsAuditing(false);
+          setProbingId(null);
+          auditAbortRef.current = null;
+        }
       }
     },
-    [setEdges, setNodes],
+    [orientation, setEdges, setNodes],
   );
 
   // Add peer from sidebar registry
@@ -611,6 +626,27 @@ export function App() {
     setLastRunPresetId(canvasPreset);
   }, [canvasPreset]);
 
+  // Persist selected BYOK provider across reloads
+  const handleProviderChange = useCallback(
+    (nextProviderId: string) => {
+      const preset = PROVIDER_PRESETS.find((p) => p.id === nextProviderId) ?? PROVIDER_PRESETS[0];
+      setProviderId(preset.id);
+      try {
+        localStorage.setItem(
+          BYOK_STORAGE_KEY,
+          JSON.stringify({
+            providerId: preset.id,
+            apiKey: savedApiKey,
+            model: preset.defaultModel,
+          } satisfies StoredByokConfig),
+        );
+      } catch {
+        // Ignore storage write errors cleanly
+      }
+    },
+    [savedApiKey],
+  );
+
   // Save BYOK key (accept any non-empty key, switch mode cleanly to BYOK Live LLM)
   const handleSaveKey = useCallback(
     (apiKey: string, nextProviderId: string) => {
@@ -747,7 +783,7 @@ export function App() {
       },
       {
         name: "website_compare_run_traces",
-        description: "Compare the latest two execution traces for latency and status deltas.",
+        description: "Compare two execution traces (by runAId / runBId, or the latest two when omitted) for latency and status deltas.",
         effect: "read",
         parameters: {
           type: "object",
@@ -757,15 +793,30 @@ export function App() {
           },
           additionalProperties: false,
         },
-        execute: () => {
+        execute: (args) => {
           if (traces.length < 2) {
             return { comparable: false, traceCount: traces.length };
           }
+          const reqA = typeof args.runAId === "string" && args.runAId.trim() ? args.runAId.trim() : null;
+          const reqB = typeof args.runBId === "string" && args.runBId.trim() ? args.runBId.trim() : null;
+          const traceA = reqA ? traces.find((t) => t.id === reqA) : traces[1];
+          const traceB = reqB ? traces.find((t) => t.id === reqB) : traces[0];
+          if (!traceA || !traceB) {
+            return {
+              comparable: false,
+              reason: "Requested trace ID not found.",
+              availableIds: traces.map((t) => t.id),
+            };
+          }
           return {
             comparable: true,
-            runAId: traces[1].id,
-            runBId: traces[0].id,
-            deltaMs: traces[0].totalDurationMs - traces[1].totalDurationMs,
+            runAId: traceA.id,
+            runBId: traceB.id,
+            statusA: traceA.status,
+            statusB: traceB.status,
+            durationAMs: traceA.totalDurationMs,
+            durationBMs: traceB.totalDurationMs,
+            deltaMs: traceB.totalDurationMs - traceA.totalDurationMs,
           };
         },
       },
@@ -807,8 +858,9 @@ export function App() {
       },
       {
         name: "website_dispatch_peer_workflow",
-        description: "Dispatch a consent-gated workflow payload to an approved peer network.",
+        description: "Dispatch a consent-gated workflow payload to an approved peer network (invokes live Policy Sentinel bridge/module or live peer manifest probe).",
         effect: "irreversible",
+        allowedFields: ["peerId", "request", "fields"],
         targetOrigin: resolveAbsoluteManifestUrl(COMPANION_POLICY_SENTINEL.manifestUrl),
         parameters: {
           type: "object",
@@ -820,23 +872,90 @@ export function App() {
           required: ["peerId", "request"],
           additionalProperties: false,
         },
-        execute: (args) => {
+        execute: async (sanitizedArgs) => {
+          const requestedId =
+            typeof sanitizedArgs.peerId === "string" && sanitizedArgs.peerId.trim()
+              ? sanitizedArgs.peerId.trim()
+              : COMPANION_POLICY_SENTINEL.id;
+          const reqText =
+            typeof sanitizedArgs.request === "string" && sanitizedArgs.request.trim()
+              ? sanitizedArgs.request.trim()
+              : "Compliance review";
+          const safeFields =
+            sanitizedArgs.fields &&
+            typeof sanitizedArgs.fields === "object" &&
+            !Array.isArray(sanitizedArgs.fields)
+              ? (sanitizedArgs.fields as Record<string, unknown>)
+              : {};
+
+          const canvasPeer = nodes.find((n) => n.id === requestedId && n.data.kind === "peer");
+          const registryPeer = VERIFIED_PEERS.find((p) => p.id === requestedId);
+          const resolvedPeerId = canvasPeer?.id ?? registryPeer?.id ?? requestedId;
+          const resolvedManifestUrl = resolveAbsoluteManifestUrl(
+            canvasPeer?.data.manifestUrl ??
+              registryPeer?.manifestUrl ??
+              COMPANION_POLICY_SENTINEL.manifestUrl,
+          );
           const receiptId = `mesh-${Date.now().toString(36)}`;
+
+          if (resolvedPeerId === COMPANION_POLICY_SENTINEL.id) {
+            const sentinelRes = await invokePolicySentinelPeer({
+              payload: safeFields,
+              allowedFields: Object.keys(safeFields),
+            });
+            recordDispatch({ receiptId, peerId: resolvedPeerId, request: reqText });
+            return {
+              receiptId,
+              peerId: resolvedPeerId,
+              targetUrl: resolvedManifestUrl,
+              mode: sentinelRes.mode,
+              riskLevel: sentinelRes.riskLevel,
+              findingsCount: sentinelRes.findingsCount,
+              safeFields: sentinelRes.safeFields,
+              flaggedFields: sentinelRes.flaggedFields,
+              latencyMs: sentinelRes.latencyMs,
+              dispatchedAt: new Date().toISOString(),
+            };
+          }
+
+          if (!canvasPeer && !registryPeer) {
+            return {
+              ok: false,
+              peerId: resolvedPeerId,
+              error: `Unknown peer "${resolvedPeerId}". Register or add it to the canvas first.`,
+            };
+          }
+
+          const probeStart = performance.now();
+          const report = await auditSiteUrl(resolvedManifestUrl, {
+            allowLoopback: isCurrentOriginLoopback(),
+            timeoutMs: 6000,
+          });
+          const latencyMs = Math.max(1, Math.round(performance.now() - probeStart));
+          recordDispatch({ receiptId, peerId: resolvedPeerId, request: reqText });
           return {
             receiptId,
-            peerId: typeof args.peerId === "string" ? args.peerId : "policy_sentinel",
-            request: typeof args.request === "string" ? args.request : "Compliance review",
+            peerId: resolvedPeerId,
+            targetUrl: resolvedManifestUrl,
+            mode: "live_peer_probe",
+            verdict: report.verdict,
+            passCount: report.passCount,
+            failCount: report.failCount,
+            forwardedFieldNames: Object.keys(safeFields),
+            latencyMs,
             dispatchedAt: new Date().toISOString(),
           };
         },
       },
     ];
-  }, [edges, nodes, runAuditForTarget, traces]);
+  }, [edges, nodes, recordDispatch, runAuditForTarget, traces]);
 
   // Execute Showcase pipeline (zero-key deterministic + live probe + real HITL consent gate)
   const executeShowcaseRun = useCallback(
     async (promptText: string) => {
       if (isRunning) return;
+      const controller = new AbortController();
+      runAbortRef.current = controller;
       setIsRunning(true);
       setActiveTab("chat");
       setElapsedMs(0);
@@ -872,6 +991,8 @@ export function App() {
         const snapshot = await runShowcasePipeline({
           prompt: promptText,
           consentGate: consentGateRef.current!,
+          signal: controller.signal,
+          allowLoopback: isCurrentOriginLoopback(),
           canvasNodes: canvasNodeInputs,
           canvasEdges: canvasEdgeInputs,
           candidatePayload: {
@@ -1012,6 +1133,7 @@ export function App() {
           onRecovery: handleUsePolicySentinel,
         });
       } finally {
+        runAbortRef.current = null;
         setIsRunning(false);
       }
     },
@@ -1127,6 +1249,7 @@ export function App() {
 
       const lower = promptText.toLowerCase();
       if (lower.includes("inspect policy sentinel")) {
+        if (isRunning) return;
         appendMessage({ role: "user", mode: "showcase", text: promptText });
         void runAuditForTarget(
           COMPANION_POLICY_SENTINEL.id,
@@ -1165,6 +1288,7 @@ export function App() {
       appendMessage,
       executeByokPrompt,
       executeShowcaseRun,
+      isRunning,
       mode,
       runAuditForTarget,
       traces,
@@ -1186,6 +1310,7 @@ export function App() {
 
   const handleStopPipeline = useCallback(() => {
     runAbortRef.current?.abort();
+    auditAbortRef.current?.abort();
     consentGateRef.current?.denyAll();
   }, []);
 
@@ -1204,8 +1329,8 @@ export function App() {
               : "specialist",
         description: n.data.description,
         peerUrl:
-          n.data.kind === "peer" && /^https?:\/\//i.test(n.data.manifestUrl)
-            ? n.data.manifestUrl.replace(/agent-manifest\.json$/i, "")
+          n.data.kind === "peer"
+            ? resolveAbsoluteManifestUrl(n.data.manifestUrl).replace(/agent-manifest\.json$/i, "")
             : undefined,
         slyDataAllowed: n.data.slyDataAllowed,
       })),
@@ -1228,7 +1353,7 @@ export function App() {
         mode={mode}
         onModeChange={setMode}
         providerId={providerId}
-        onProviderChange={setProviderId}
+        onProviderChange={handleProviderChange}
         savedApiKey={savedApiKey}
         onSaveKey={handleSaveKey}
         isRunning={isRunning}

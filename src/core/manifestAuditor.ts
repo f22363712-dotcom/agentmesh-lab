@@ -51,12 +51,21 @@ export interface LocalAuditOptions {
   readonly networkMs?: number | null;
   readonly linksMs?: number | null;
   readonly preflightBlockedReason?: string;
+  readonly additionalNetworks?: ReadonlyArray<{
+    readonly name: string;
+    readonly hocon: string;
+    readonly data: Record<string, unknown> | null;
+    readonly cors?: string | null;
+    readonly ms?: number | null;
+    readonly error?: string;
+  }>;
 }
 
 export interface RemoteAuditOptions {
   readonly allowLoopback?: boolean;
   readonly timeoutMs?: number;
   readonly fetchImpl?: typeof fetch;
+  readonly signal?: AbortSignal;
 }
 
 const KEYED_PROVIDERS = new Set([
@@ -82,8 +91,32 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === "object" && !Array.isArray(v);
 }
 
+function parseValidIpv4(ip: string): [number, number, number, number] | null {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip);
+  if (!m) return null;
+  const octets = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])] as const;
+  if (octets.some((o) => Number.isNaN(o) || o < 0 || o > 255)) return null;
+  return [octets[0], octets[1], octets[2], octets[3]];
+}
+
+function extractIpv4FromMappedIpv6(clean: string): string | null {
+  // Dotted-quad form: ::ffff:127.0.0.1 or 0:0:0:0:0:ffff:127.0.0.1
+  const dotted = /^(?:(?:0{1,4}:){5}|::)ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/i.exec(clean);
+  if (dotted && parseValidIpv4(dotted[1])) {
+    return dotted[1];
+  }
+  // WHATWG hex-normalized form: ::ffff:7f00:1 or ::ffff:a9fe:a9fe
+  const hex = /^(?:(?:0{1,4}:){5}|::)ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(clean);
+  if (hex) {
+    const hi = parseInt(hex[1], 16);
+    const lo = parseInt(hex[2], 16);
+    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  }
+  return null;
+}
+
 /**
- * Checks whether a hostname refers to loopback or a private/non-public IP range.
+ * Checks whether a hostname refers to loopback.
  */
 export function isLoopbackHost(hostname: string): boolean {
   const clean = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
@@ -98,8 +131,13 @@ export function isLoopbackHost(hostname: string): boolean {
   ) {
     return true;
   }
-  if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(clean)) return true;
-  if (/^::ffff:127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(clean)) return true;
+  const octets = parseValidIpv4(clean);
+  if (octets && octets[0] === 127) return true;
+  const mappedIpv4 = extractIpv4FromMappedIpv6(clean);
+  if (mappedIpv4) {
+    const mappedOctets = parseValidIpv4(mappedIpv4);
+    if (mappedOctets && mappedOctets[0] === 127) return true;
+  }
   return false;
 }
 
@@ -107,10 +145,20 @@ export function isPrivateOrReservedHost(hostname: string): boolean {
   const clean = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
   if (isLoopbackHost(clean)) return true;
 
+  // mDNS / internal service suffixes
+  if (
+    clean === "local" ||
+    clean === "internal" ||
+    clean.endsWith(".local") ||
+    clean.endsWith(".internal")
+  ) {
+    return true;
+  }
+
   // IPv4 private / link-local / CGNAT / unspecified / multicast
-  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(clean);
-  if (ipv4Match) {
-    const [a, b] = [Number(ipv4Match[1]), Number(ipv4Match[2])];
+  const octets = parseValidIpv4(clean);
+  if (octets) {
+    const [a, b] = octets;
     if (a === 0 || a === 10 || a === 127) return true;
     if (a === 169 && b === 254) return true;
     if (a === 172 && b >= 16 && b <= 31) return true;
@@ -120,19 +168,20 @@ export function isPrivateOrReservedHost(hostname: string): boolean {
     return false;
   }
 
-  // IPv6 private / link-local / mapped private
+  // IPv6 private / link-local / unspecified / multicast / IPv4-mapped
   if (clean.includes(":")) {
+    const mappedIpv4 = extractIpv4FromMappedIpv6(clean);
+    if (mappedIpv4) return isPrivateOrReservedHost(mappedIpv4);
+
     if (
       clean === "::" ||
-      clean.startsWith("fc") ||
-      clean.startsWith("fd") ||
-      clean.startsWith("fe80:") ||
-      clean.startsWith("ff")
+      clean === "0:0:0:0:0:0:0:0" ||
+      /^f[cd][0-9a-f]{0,2}:/i.test(clean) ||
+      /^fe[89ab][0-9a-f]:/i.test(clean) ||
+      /^ff[0-9a-f]{2}:/i.test(clean)
     ) {
       return true;
     }
-    const mapped = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(clean);
-    if (mapped) return isPrivateOrReservedHost(mapped[1]);
   }
 
   return false;
@@ -938,10 +987,94 @@ export function auditLocalManifestAndNetwork(
     evidence: `codedTools=${codedTools.size}`,
   });
 
-  // F1 — Secret scan across manifest, links, and network JSON
+  // N13 — Additional declared networks (when manifest.networks.length > 1)
+  if (usableNetworks.length > 1 || (options.additionalNetworks && options.additionalNetworks.length > 0)) {
+    const extras = options.additionalNetworks ?? [];
+    const extraFindings: string[] = [];
+    const extraSummaries: string[] = [];
+    let extraFailed = false;
+    let extraWarned = false;
+
+    for (let i = 1; i < usableNetworks.length; i += 1) {
+      const decl = usableNetworks[i];
+      const loaded = extras.find((e) => e.name === decl.name) ?? extras[i - 1];
+      if (!loaded || !isPlainObject(loaded.data)) {
+        extraFailed = true;
+        extraFindings.push(`${decl.name}: missing/unreadable (${loaded?.error ?? "not fetched"})`);
+        continue;
+      }
+      const extraNet = loaded.data;
+      const issues: string[] = [];
+      if (hasSubstitution(extraNet)) {
+        extraFailed = true;
+        issues.push("unresolved ${...}");
+      }
+      const extraTools = Array.isArray(extraNet.tools) ? extraNet.tools : [];
+      const extraAgents = new Map<string, Record<string, unknown>>();
+      for (const item of extraTools) {
+        if (
+          isPlainObject(item) &&
+          typeof item.name === "string" &&
+          item.name.trim() &&
+          typeof item.class !== "string" &&
+          typeof item.toolbox !== "string"
+        ) {
+          extraAgents.set(item.name.trim(), item);
+        }
+      }
+      if (!extraAgents.has(decl.front_man)) {
+        extraFailed = true;
+        issues.push(`front_man "${decl.front_man}" missing`);
+      }
+      for (const [agentName, agent] of extraAgents.entries()) {
+        const allow = agent.allow;
+        if (!isPlainObject(allow)) continue;
+        for (const dir of ["to_downstream", "to_upstream", "from_downstream"] as const) {
+          const block = allow[dir];
+          if (isPlainObject(block) && "sly_data" in block) {
+            const res = validateSlyRule(block.sly_data);
+            if (!res.ok) {
+              extraFailed = true;
+              issues.push(`${agentName}.${dir}.sly_data invalid`);
+            }
+          }
+        }
+      }
+      const extraSecrets = scanSecrets(JSON.stringify(extraNet)).filter((s) => !s.firebase);
+      if (extraSecrets.length > 0) {
+        extraFailed = true;
+        issues.push(`secret_scan=${extraSecrets.length}`);
+      }
+      if (loaded.cors === null) {
+        extraWarned = true;
+        issues.push("missing CORS");
+      }
+      if (issues.length > 0) {
+        extraFindings.push(`${decl.name}: ${issues.join(", ")}`);
+      } else {
+        extraSummaries.push(`${decl.name}: ok (${extraAgents.size} agent(s))`);
+      }
+    }
+
+    checks.push({
+      code: "N13",
+      id: "network.additional",
+      spec: "§3.3",
+      status: extraFailed ? "FAIL" : extraWarned ? "WARN" : "PASS",
+      summary: extraFailed
+        ? `Additional network check failed (${usableNetworks.length - 1} extra declared).`
+        : extraWarned
+          ? `Audited ${usableNetworks.length - 1} additional network(s) with warnings.`
+          : `All ${usableNetworks.length - 1} additional network(s) passed conformance checks.`,
+      evidence: [...extraFindings, ...extraSummaries].join("; ") || "none",
+    });
+  }
+
+  // F1 — Secret scan across manifest, links, and all loaded network JSON files
   const combinedText = [
     JSON.stringify(manifest),
     JSON.stringify(network),
+    ...(options.additionalNetworks ?? []).map((n) => (n.data ? JSON.stringify(n.data) : "")),
     linksObj ? JSON.stringify(linksObj) : "",
   ].join("\n");
   const secretHits = scanSecrets(combinedText);
@@ -1035,6 +1168,11 @@ export async function auditSiteUrl(
   }> => {
     const start = typeof performance !== "undefined" ? performance.now() : Date.now();
     const controller = new AbortController();
+    const onParentAbort = () => controller.abort();
+    if (options.signal?.aborted) {
+      return { data: null, cors: null, ms: 0, error: "Aborted" };
+    }
+    options.signal?.addEventListener("abort", onParentAbort, { once: true });
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const res = await fetchFn(url, { mode: "cors", signal: controller.signal });
@@ -1060,6 +1198,7 @@ export async function auditSiteUrl(
       };
     } finally {
       clearTimeout(timer);
+      options.signal?.removeEventListener("abort", onParentAbort);
     }
   };
 
@@ -1070,13 +1209,46 @@ export async function auditSiteUrl(
     cors: null,
     ms: 0,
   };
+  const additionalNetworks: Array<{
+    name: string;
+    hocon: string;
+    data: Record<string, unknown> | null;
+    cors: string | null;
+    ms: number;
+    error?: string;
+  }> = [];
 
-  if (manifestRes.data) {
+  if (manifestRes.data && !options.signal?.aborted) {
     linksRes = await fetchJsonTimed(new URL("links.json", baseFolder).href);
     const nets = manifestRes.data.networks;
-    if (Array.isArray(nets) && isPlainObject(nets[0]) && typeof nets[0].hocon === "string") {
-      const netUrl = new URL(nets[0].hocon, baseFolder).href;
-      networkRes = await fetchJsonTimed(netUrl);
+    if (Array.isArray(nets)) {
+      if (isPlainObject(nets[0]) && typeof nets[0].hocon === "string" && !options.signal?.aborted) {
+        const netUrl = new URL(nets[0].hocon, baseFolder).href;
+        networkRes = await fetchJsonTimed(netUrl);
+      }
+      for (let i = 1; i < Math.min(nets.length, 20); i += 1) {
+        if (options.signal?.aborted) break;
+        const entry = nets[i];
+        if (!isPlainObject(entry) || typeof entry.hocon !== "string") continue;
+        const name = typeof entry.name === "string" ? entry.name.trim() : `network_${i}`;
+        const hocon = entry.hocon.trim();
+        let netUrl: string;
+        try {
+          netUrl = new URL(hocon, baseFolder).href;
+        } catch {
+          additionalNetworks.push({ name, hocon, data: null, cors: null, ms: 0, error: "malformed hocon URL" });
+          continue;
+        }
+        const extraRes = await fetchJsonTimed(netUrl);
+        additionalNetworks.push({
+          name,
+          hocon,
+          data: extraRes.data,
+          cors: extraRes.cors,
+          ms: extraRes.ms,
+          error: extraRes.error,
+        });
+      }
     }
   }
 
@@ -1089,5 +1261,6 @@ export async function auditSiteUrl(
     manifestMs: manifestRes.ms,
     networkMs: networkRes.ms,
     linksMs: linksRes.ms,
+    additionalNetworks,
   });
 }

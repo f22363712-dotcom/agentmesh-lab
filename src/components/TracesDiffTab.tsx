@@ -260,9 +260,7 @@ export function TracesDiffTab({
             <div className="space-y-2">
               <div className="spec-label">Output Diff</div>
               <div className="obsidian-well max-h-[240px] overflow-auto rounded-lg font-mono text-[10.5px] leading-relaxed">
-                {diff.outputDiff.map((line, idx) => {
-                  const cleanedText = line.text.replace(/^-\s+/, "");
-                  return (
+                {diff.outputDiff.map((line, idx) => (
                     <div
                       key={`${idx}-${line.kind}`}
                       className={`flex items-start gap-2 px-2.5 py-1 ${
@@ -286,11 +284,10 @@ export function TracesDiffTab({
                         {line.kind === "added" ? "+" : line.kind === "removed" ? "−" : "·"}
                       </span>
                       <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">
-                        {cleanedText}
+                        {line.text}
                       </span>
                     </div>
-                  );
-                })}
+                ))}
               </div>
             </div>
           </div>
